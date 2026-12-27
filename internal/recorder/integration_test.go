@@ -1,0 +1,105 @@
+//go:build integration
+
+package recorder
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ofstudio/stroller/internal/storage"
+)
+
+// TestHLS verifies the audio and video tracks after natural and manual stops.
+func TestHLS(t *testing.T) {
+	dir := t.TempDir()
+	cmd := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=480x270:r=25",
+		"-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "16", "-c:v", "libx264", "-preset", "ultrafast",
+		"-g", "50", "-c:a", "aac", "-f", "hls", "-hls_time", "2", "-hls_list_size", "0", "video.m3u8")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate HLS: %v: %s", err, out)
+	}
+	playlist, err := os.ReadFile(filepath.Join(dir, "video.m3u8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	// Serve the generated playlist and its segments from the same origin.
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.Base(r.URL.Path)))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+	})
+	// Simulate a live playlist with a pending next segment.
+	mux.HandleFunc("/live.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		// Leave the playlist open so the recorder waits for more segments.
+		fmt.Fprint(w, strings.ReplaceAll(string(playlist), "#EXT-X-ENDLIST", ""))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	store, err := storage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	m := New(store, 0)
+	defer m.Close()
+	// scenario pairs a test playlist with its expected termination reason.
+	type scenario struct {
+		name   string // Playlist stem and destination name
+		reason string // Expected completion event
+	}
+	for _, tc := range []scenario{{"video", "ended"}, {"live", "manual"}} {
+		// Wait for the file to close before inspecting the final tracks.
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := m.Start(Request{Name: tc.name, URL: server.URL + "/" + tc.name + ".m3u8"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Stop(r.ID)
+			timeout := time.Now().Add(25 * time.Second)
+			var log string
+			for {
+				d, err := m.Detail(r.ID)
+				if err != nil {
+					break
+				}
+				log = d.Log
+				if time.Now().After(timeout) {
+					t.Fatal("timeout", log)
+				}
+				if tc.reason == "manual" && d.Size > 0 && d.State != "stopping" {
+					if err := m.Stop(r.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			s, err := m.Status()
+			if err != nil || len(s.Events) == 0 || s.Events[len(s.Events)-1].Reason != tc.reason {
+				t.Fatalf("%v %+v %s", err, s, log)
+			}
+			f, _, err := m.Download(tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			probe := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", f.Name())
+			out, err := probe.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "aac") || !strings.Contains(string(out), "h264") {
+				t.Fatalf("invalid MP4: %v: %s", err, out)
+			}
+		})
+	}
+}

@@ -56,6 +56,42 @@ async function page() {
   return {get, replies, requests, poll, context};
 }
 
+// Explain an unconfirmed login only until a status request establishes the session.
+test('explain rejected session cookies and allow another login', async () => {
+  for (const protocol of ['http:', 'https:']) {
+    const {get, replies, requests, poll, context} = await page();
+    context.location.protocol = protocol;
+    const error = get('loginForm.error');
+    assert.equal(error.textContent, '');
+    replies.push(new Response(null, {status: 204}), Response.json({}, {status: 401}));
+    await get('loginForm').onsubmit(event);
+    assert.equal(get('auth').hidden, false);
+    assert.match(error.textContent, /Не удалось сохранить сессию/);
+    assert.match(error.textContent, protocol === 'http:' ? /Используйте HTTPS/ : /разрешены ли cookie/);
+    poll();
+    assert.equal(requests.length, 3);
+
+    replies.push(new Response(null, {status: 204}), Response.json(status), Response.json({}, {status: 401}));
+    await get('loginForm').onsubmit(event);
+    assert.equal(get('home').hidden, false);
+    assert.equal(error.textContent, '');
+    poll();
+    await settle();
+    assert.equal(get('auth').hidden, false);
+    assert.equal(error.textContent, '');
+  }
+});
+
+// A transient failure must leave cookie confirmation pending across polls.
+test('report a missing session after a temporary status error', async () => {
+  const {get, replies, poll} = await page();
+  replies.push(new Response(null, {status: 204}), Response.json({}, {status: 503}), Response.json({}, {status: 401}));
+  await get('loginForm').onsubmit(event);
+  poll();
+  await settle();
+  assert.match(get('loginForm.error').textContent, /Не удалось сохранить сессию/);
+});
+
 // A temporary dashboard failure must not require another login.
 test('resume status polling after login and a 503', async () => {
   const {get, replies, requests, poll} = await page();
@@ -79,6 +115,7 @@ test('differentiate login and logout failures', async () => {
   get('fileList').replaceChildren('private');
   await get('logout').onclick(event);
   assert.equal(get('auth').hidden, false);
+  assert.equal(get('loginForm.error').textContent, '');
   assert.equal(get('home').hidden, true);
   assert.equal(get('fileList').items.length, 0);
   poll();

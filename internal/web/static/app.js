@@ -74,8 +74,8 @@ function screen(id) {
   for (const page of ['home', 'auth', 'detail', 'loading']) $(page).hidden = page !== id;
 }
 
-// An unknown initial session still needs polling if the first status request fails.
-let authenticated;
+// Only a fresh login needs cookie confirmation. Both initial checks and retries may poll.
+let authState = 'unknown';
 let session = 0, failures = 0, panelVersion = 0;
 
 // connected clears only the network warning, preserving action notifications.
@@ -84,9 +84,9 @@ function connected() {
   $('connection').hidden = true;
 }
 
-// signedOut discards private recording details and invalidates outstanding refreshes.
-function signedOut() {
-  authenticated = false;
+// signedOut discards private data and optionally explains why sign-in failed.
+function signedOut(message = '') {
+  authState = 'signedOut';
   panelVersion++;
   session++;
   sequence++;
@@ -104,6 +104,7 @@ function signedOut() {
                     'elapsed', 'size', 'remaining', 'currentTimer', 'preview', 'count']) text(id, '');
   history.replaceState(null, '', '/');
   screen('auth');
+  login.querySelector('.error').textContent = message;
 }
 
 // request bounds both headers and body. Callers handle 401 only for current responses.
@@ -210,7 +211,7 @@ async function refresh(background = false) {
   try {
     const s = await request('/api/status');
     if (token !== sequence) return;
-    authenticated = true;
+    authState = 'active';
     offset = Date.parse(s.now) - Date.now();
     // Include new events and any final event for the recording currently on screen.
     const updates = s.events.filter(e => (events && !events.has(e.id)) || (e.id === id && !s.active.some(r => r.id === id)));
@@ -235,7 +236,12 @@ async function refresh(background = false) {
     renderHome(s);
   } catch (e) {
     if (token !== sequence || e.name === 'AbortError') return;
-    if (e.status === 401) return signedOut();
+    if (e.status === 401) {
+      if (authState !== 'confirming') return signedOut();
+      return signedOut(location.protocol === 'http:'
+        ? 'Не удалось сохранить сессию. Используйте HTTPS или разрешите cookie для HTTP в настройках сервера.'
+        : 'Не удалось сохранить сессию. Проверьте, разрешены ли cookie в браузере.');
+    }
     if (e.status === 404 && id) return home();
     // Ignore a single missed poll during navigation or download handoff.
     if (background && (!e.status || e.status >= 500)) {
@@ -338,11 +344,11 @@ async function actions(file) {
 }
 
 const login = $('loginForm');
-// Clear credentials only after successful sign-in.
+// Clear accepted credentials while the first status request verifies the session cookie.
 login.onsubmit = action(login.querySelector('button'), async () => {
   await request('/api/login', 'POST', Object.fromEntries(new FormData(login)));
   session++;
-  authenticated = true;
+  authState = 'confirming';
   login.reset();
   screen('loading');
   await refresh();
@@ -431,7 +437,7 @@ $('stop').onclick = () => {
 window.onpopstate = () => { sheet.close(); refresh(); };
 
 // poll skips hidden tabs, inactive sessions and overlapping refresh requests.
-function poll() { if (!pending && !$('confirm').disabled && !document.hidden && authenticated !== false) refresh(true); }
+function poll() { if (!pending && !$('confirm').disabled && !document.hidden && authState !== 'signedOut') refresh(true); }
 document.addEventListener('visibilitychange', poll);
 setInterval(poll, 5000);
 refresh();

@@ -46,7 +46,9 @@ cp .env.example .env.dev
 mkdir -p playground/recordings
 ```
 
-Set `PASSWORD_HASH` and `INSECURE_COOKIE=true` in `.env.dev` for local HTTP. Run `make dev` and open [localhost:8080](http://127.0.0.1:8080). The server listens on all interfaces. Use a trusted network.
+Set `PASSWORD_HASH` and `INSECURE_COOKIE=true` in `.env.dev` for local HTTP. Run `make dev` and open [localhost:8080](http://127.0.0.1:8080).
+
+The server listens on all interfaces. Use a trusted network. When connecting by IP over HTTP, browsers reject the default Secure session cookie unless you set `INSECURE_COOKIE=true`.
 
 For a development tunnel, set `FRP_SERVER` and `FRP_TOKEN` in `.env.dev` and run `make tun` with `frpc` installed.
 

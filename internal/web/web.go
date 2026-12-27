@@ -15,6 +15,11 @@ import (
 	"github.com/ofstudio/stroller/internal/recorder"
 )
 
+var (
+	errNoSession      = errors.New("missing session")
+	errExpiredSession = errors.New("expired or invalid session")
+)
+
 //go:embed static
 var assets embed.FS
 
@@ -100,8 +105,12 @@ func Handler(account *auth.Account, m *recorder.Manager, secure bool, siteName s
 	// Refresh the session and cookie together on authenticated requests.
 	mux.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie("stroller")
-		if err != nil || !account.Refresh(c.Value) {
-			reply(w, nil, auth.ErrLogin)
+		if err != nil {
+			reply(w, nil, errNoSession)
+			return
+		}
+		if !account.Refresh(c.Value) {
+			reply(w, nil, errExpiredSession)
 			return
 		}
 		a.cookie(w, c.Value, int(auth.Lifetime.Seconds()))
@@ -182,6 +191,8 @@ func reply(w http.ResponseWriter, data any, err error) {
 		switch {
 		case errors.Is(err, auth.ErrLimited):
 			code, msg = 429, "Слишком много попыток. Повторите через минуту"
+		case errors.Is(err, errNoSession), errors.Is(err, errExpiredSession):
+			code, msg = 401, "Войдите в приложение"
 		case errors.Is(err, auth.ErrLogin):
 			code, msg = 401, "Неверный логин или пароль"
 		case errors.Is(err, fs.ErrExist):

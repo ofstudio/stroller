@@ -5,9 +5,11 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ofstudio/stroller/internal/auth"
@@ -62,11 +64,16 @@ func TestAPI(t *testing.T) {
 	if !strings.Contains(call("GET", "/", "", 200).Body.String(), "Stroller") {
 		t.Fatal("missing UI")
 	}
+	if call("HEAD", "/", "", 200).Body.Len() != 0 {
+		t.Fatal("unexpected HEAD body")
+	}
 	call("GET", "/app.js", "", 200)
 	call("GET", "/api/status", "", 401)
 	if events.Len() != 0 {
 		t.Fatalf("unexpected startup noise: %s", &events)
 	}
+	call("HEAD", "/missing.ico?token=private-query", "", 404, "User-Agent", "private-agent", "X-Real-IP", "192.0.2.42")
+	call("HEAD", file, "", 401)
 	call("GET", file, "", 401)
 	call("DELETE", file, "", 401)
 	call("POST", "/api/login", login, 403, "Sec-Fetch-Site", "cross-site")
@@ -86,7 +93,7 @@ func TestAPI(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"siteName":"Дом"`) || !strings.Contains(w.Body.String(), "Эфир") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal(w.Body)
 	}
-	call("GET", "/api/recordings/private-path", "", 404)
+	call("GET", "/api/recordings/unknown", "", 404)
 	call("POST", "/api/recordings/missing/stop", "", 404)
 	call("PUT", "/api/recordings/missing/timer", `{}`, 400)
 	call("PUT", "/api/recordings/missing/timer", `{"minutes":null}`, 404)
@@ -127,17 +134,19 @@ func TestAPI(t *testing.T) {
 	}
 	call("DELETE", file, "", 204)
 	call("GET", file, "", 404)
+	old := cookie
 	call("POST", "/api/logout", "", 204)
+	cookie = old
 	call("GET", "/api/status", "", 401)
 	// Wait for logging of the full download before reading the shared buffer.
 	server.Close()
-	for _, want := range []string{"[auth] login failed", "[auth] logged in", "[auth] logged out", "[storage] recording deleted",
-		"route=/api/recordings/{id}", "status=206 bytes=3", "status=200 bytes=900000", "file=Эфир.mp4"} {
+	for _, want := range []string{"missing session", "expired or invalid session", "invalid credentials", "[auth] login failed", "[auth] logged in", "[auth] logged out", "[storage] recording deleted",
+		"path=/api/recordings/unknown", "method=HEAD path=/missing.ico status=404", "level=WARN", "status=206 bytes=3", "status=200 bytes=900000", "file=Эфир.mp4"} {
 		if !strings.Contains(events.String(), want) {
 			t.Fatalf("missing %q in HTTP log", want)
 		}
 	}
-	for _, secret := range []string{"private-", "example.invalid", "cross.invalid", cookie.Value, testutil.PasswordHash} {
+	for _, secret := range []string{"remote=", "192.0.2.42", "user_agent=", "private-", "example.invalid", "cross.invalid", cookie.Value, testutil.PasswordHash} {
 		if strings.Contains(events.String(), secret) {
 			t.Fatal("sensitive request data leaked into HTTP log")
 		}
@@ -155,11 +164,11 @@ func TestRequestLog(t *testing.T) {
 	})
 	// A filesystem failure should retain the cause without echoing its path.
 	mux.HandleFunc("GET /api/files/{name}", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, nil, &fs.PathError{Op: "open", Path: r.PathValue("name"), Err: fs.ErrPermission})
+		reply(w, nil, &fs.PathError{Op: "open", Path: "/private/" + r.PathValue("name"), Err: fs.ErrPermission})
 	})
 	h := logRequest(log, mux)
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/recordings/abc?private", nil))
-	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/files/private", nil))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/files/sample", nil))
 	if strings.Count(events.String(), "\n") != 2 || strings.Contains(events.String(), "private") {
 		t.Fatal("duplicate, missing or unsafe request log")
 	}
@@ -214,5 +223,24 @@ func TestSessionCookies(t *testing.T) {
 			check("GET", "/api/status", "", 200, 2592000)
 			check("POST", "/api/logout", "", 204, -1)
 		})
+	}
+}
+
+// TestInterruptedDownloadLog preserves the socket failure without exposing either endpoint.
+func TestInterruptedDownloadLog(t *testing.T) {
+	var events bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&events, nil))
+	// Simulate a client closing the connection after the download has started.
+	h := logRequest(log, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(*responseLog).err = &net.OpError{
+			Op: "write", Net: "tcp", Err: syscall.EPIPE,
+			Source: &net.TCPAddr{Port: 8080}, Addr: &net.TCPAddr{Port: 62722},
+		}
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/files/test", nil))
+	line := events.String()
+	if !strings.Contains(line, "broken pipe") || strings.Contains(line, ":8080") || strings.Contains(line, ":62722") {
+		t.Fatal(line)
 	}
 }

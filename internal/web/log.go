@@ -4,8 +4,8 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/ofstudio/stroller/internal/auth"
@@ -62,7 +62,7 @@ func (w *responseLog) outcome(r *http.Request) (slog.Level, string) {
 		if r.Pattern == "POST /api/login" {
 			return slog.LevelWarn, "[auth] login failed"
 		}
-		if _, err := r.Cookie("stroller"); err != nil && r.Method == http.MethodGet && r.URL.Path == "/api/status" {
+		if errors.Is(w.err, errNoSession) && r.Method == http.MethodGet && r.URL.Path == "/api/status" {
 			// The client probes for an existing session before displaying the login screen.
 			return slog.LevelDebug, "[auth] no session"
 		}
@@ -93,7 +93,7 @@ func (w *responseLog) outcome(r *http.Request) (slog.Level, string) {
 }
 
 // logRequest records one outcome per request, including cross-origin rejections.
-// Only matched route templates are safe to log before authentication.
+// Keep the requested path even when the static file handler matches a missing resource.
 func logRequest(log *slog.Logger, next http.Handler) http.Handler {
 	// Measure the entire handler chain, including streamed file transfers.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,17 +108,14 @@ func logRequest(log *slog.Logger, next http.Handler) http.Handler {
 			return
 		}
 
-		route := r.Pattern
-		if route == "" {
-			// Cross-origin protection can reject a request before the router runs.
-			route = "unmatched"
-		}
-		if _, path, ok := strings.Cut(route, " "); ok {
-			route = path
+		// Exclude the query and bound the size of untrusted paths in the log.
+		path := r.URL.EscapedPath()
+		if len(path) > 1024 {
+			path = path[:1024] + "..."
 		}
 		attrs := []slog.Attr{
-			slog.String("method", r.Method), slog.String("route", route),
-			slog.String("remote", r.RemoteAddr), slog.Int("status", result.status),
+			slog.String("method", r.Method), slog.String("path", path),
+			slog.Int("status", result.status),
 			slog.Int64("bytes", result.bytes), slog.Duration("duration", time.Since(start)),
 		}
 		if result.err != nil {
@@ -126,6 +123,11 @@ func logRequest(log *slog.Logger, next http.Handler) http.Handler {
 			var pathErr *fs.PathError
 			if errors.As(result.err, &pathErr) {
 				result.err = pathErr.Err
+			}
+			// Socket errors include both endpoints. Keep only the underlying failure.
+			var opErr *net.OpError
+			if errors.As(result.err, &opErr) {
+				result.err = opErr.Err
 			}
 			attrs = append(attrs, slog.Any("error", result.err))
 		} else if result.status < 400 {

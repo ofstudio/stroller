@@ -30,7 +30,7 @@
   <p id="loading" role="status" hidden>Загружаем записи…</p>
   <section id="auth" hidden>
     <form id="loginForm">
-      <img src="/stroller.svg" width="60" height="60" alt="">
+      <img src="/stroller.svg" width="52" height="52" alt="">
       <h1>Stroller</h1>
       <label>Логин<input name="login" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
       <label>Пароль<input name="password" type="password" required autocomplete="current-password"></label>
@@ -39,13 +39,15 @@
     </form>
   </section>
   <main id="home" hidden>
-    <header class="status">
-      <strong id="siteName" hidden></strong>
-      <svg><use href="#icon-drive"/></svg>
-      <div><small>Записи</small><strong id="used"></strong></div>
-      <div><small>Свободно</small><strong id="free"></strong></div>
-      <div class="limit"><small>Мин.</small><span id="limit"></span></div>
-      <button id="logout" aria-label="Выйти"><svg><use href="#icon-exit"/></svg></button>
+    <header>
+      <div class="status">
+        <strong id="siteName" hidden></strong>
+        <svg><use href="#icon-drive"/></svg>
+        <div><small>Записи</small><strong id="used"></strong></div>
+        <div><small>Свободно</small><strong id="free"></strong></div>
+        <div class="limit"><small>Мин.</small><span id="limit"></span></div>
+        <button class="logout" id="logout" aria-label="Выйти"><svg><use href="#icon-exit"/></svg></button>
+      </div>
     </header>
     <p id="diskNotice" class="warning" hidden></p>
     <section id="activeSection" hidden>
@@ -64,7 +66,11 @@
     <button id="add" aria-label="Новая запись"><svg><use href="#icon-plus"/></svg></button>
   </main>
   <main id="detail" hidden>
-    <button class="back" id="back"><svg><use href="#icon-arrow"/></svg>Записи</button>
+    <header>
+      <div class="navigation">
+        <button class="back" id="back"><svg><use href="#icon-arrow"/></svg>Записи</button>
+      </div>
+    </header>
     <div class="panel details">
       <div id="liveState" class="live"><i></i><span id="state"></span></div>
       <div class="title"><span class="mp4">MP4</span><h2 id="recName"></h2></div>

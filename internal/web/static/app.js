@@ -272,15 +272,15 @@ function openRecording(id) {
   refresh();
 }
 
-// show opens a single panel in the shared sheet and focuses the file title or the first form control.
+// show opens a single panel in the shared sheet and focuses its title or first input.
 function show(panel, title) {
   panelVersion++;
   for (const id of ['newForm','timerForm','actions','confirmPanel']) $(id).hidden = panel !== id;
   text('sheetTitle', title);
   sheet.querySelector('.error').textContent = '';
   if (!sheet.open) sheet.showModal();
-  if (panel === 'actions') $('sheetTitle').focus();
-  else $(panel).querySelector('input, button')?.focus();
+  if (panel === 'actions' || panel === 'confirmPanel') $('sheetTitle').focus();
+  else $(panel).querySelector('input')?.focus();
 }
 
 // action wraps an asynchronous form action with duplicate submission and error handling.
@@ -308,7 +308,7 @@ function action(button, fn, ...related) {
   };
 }
 
-// confirmAction asks for confirmation with initial focus on the safe cancel action.
+// confirmAction asks for confirmation with initial focus on the dialog title.
 function confirmAction(title, question, label, fn) {
   text('question', question);
   text('confirm', label);
@@ -319,7 +319,6 @@ function confirmAction(title, question, label, fn) {
     if (sheet.open && version === panelVersion) home();
   });
   show('confirmPanel', title);
-  $('cancel').focus();
 }
 
 // actions offers download and confirmed deletion for one completed recording.

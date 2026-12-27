@@ -1,7 +1,8 @@
 :root {
   --bg:#f4f5f9; --surface:#fff; --ink:#191c25; --muted:#656c7b; --line:#e6e8ee;
-  --accent:#1062e8; --tint:#eaf2ff; --red:#d12a37; --rose:#ffebed; --green:#137353;
+  --brand:#1565FA; --accent:#1062e8; --tint:#eaf2ff; --red:#d12a37; --rose:#ffebed; --green:#137353;
   --pad:clamp(14px,4.7vw,28px);
+  --bar:64px; --bar-total:calc(var(--bar) + env(safe-area-inset-top));
   font:16px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
   color:var(--ink); background:var(--bg); -webkit-text-size-adjust:100%;
 }
@@ -13,8 +14,10 @@
 [hidden],.defs,:is(.error,#preview):empty {display:none!important}
 body,h1,h2,h3,p,pre {margin:0}
 body {padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+body:has(#home:not([hidden])) {padding:0 0 env(safe-area-inset-bottom)}
 body:has(dialog[open]) {overflow:hidden}
-main {max-width:680px; margin:auto; padding:0 var(--pad) 112px}
+/* The detail screen already inherits the top safe area from body. */
+#detail {max-width:680px;margin:auto;padding:calc(var(--bar) + 14px) var(--pad) 112px}
 button,input,a {font:inherit; color:inherit; border:none; background:none; padding:0; margin:0; -webkit-tap-highlight-color:transparent}
 button,a {cursor:pointer; display:flex; align-items:center; justify-content:center; gap:9px; text-decoration:none; min-height:44px; touch-action:manipulation}
 button:active,a:active {opacity:.65}
@@ -22,24 +25,38 @@ button:disabled,#download:not([href]) {opacity:.45;cursor:default}
 :focus-visible {outline:3px solid var(--accent);outline-offset:2px}
 svg {width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 h1,h2,h3 {letter-spacing:-.03em;line-height:1.2}
-h1 {font-size:30px}
 h2 {font-size:19px;margin:26px 0 11px;overflow-wrap:anywhere}
 h3 {font-size:18px}
 p {color:var(--muted);font-size:15px;overflow-wrap:anywhere}
 small {display:block;color:var(--muted);font-size:12px}
-.title,.status,.stats,dialog header,.live {display:flex;align-items:center}
+.title,.stats,dialog header,.live {display:flex;align-items:center}
 .title {gap:10px;margin:24px 0}
 .panel,dialog,#loginForm {background:var(--surface);border-radius:18px;overflow:hidden}
-#home {display:flex;flex-direction:column;min-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));padding-bottom:12px}
+/* Keep a solid surface under the system status bar, including during connection errors. */
+:root:has(main:not([hidden])) {scroll-padding-top:var(--bar-total)}
+main>header,#connection {position:fixed;inset:0 0 auto;height:var(--bar-total);padding-top:env(safe-area-inset-top);z-index:2;background:var(--brand)}
+body:has(#connection:not([hidden])) main>header {visibility:hidden}
+#connection {background:#d12a37;color:white;text-align:center;font-size:14px;z-index:5}
+.status,.navigation {display:flex;align-items:center;height:var(--bar)}
+.navigation {max-width:680px;margin-inline:auto;padding-left:max(var(--pad),env(safe-area-inset-left))}
+.back {margin:0 0 0 -6px;color:white;gap:2px}
+.back svg {transform:rotate(180deg)}
+.back:focus-visible {outline-color:white}
+#home {display:flex;flex-direction:column;min-height:calc(100dvh - env(safe-area-inset-bottom));padding:var(--bar-total) 0 12px}
+.status,.warningBar,#home>section,#diskNotice,#home footer {width:100%;max-width:680px;margin-inline:auto;
+  padding-left:max(var(--pad),env(safe-area-inset-left));padding-right:max(var(--pad),env(safe-area-inset-right))}
 #home footer {display:flex;align-items:center;justify-content:center;gap:6px;margin-top:auto;padding-top:80px;color:var(--muted);font-size:12px}
 #siteName {min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:600;max-width:30%}
 .status:has(#siteName:not([hidden])) {gap:clamp(6px,2vw,14px)}
-.status {gap:clamp(10px,4vw,25px);padding:10px 0;border-bottom:1px solid var(--line);font-size:14px;font-variant-numeric:tabular-nums}
-.status>svg {color:var(--muted);margin-right:-5px}
-.status div,#logout {flex:none}
+.status {gap:clamp(10px,4vw,25px);color:white;font-size:14px;font-variant-numeric:tabular-nums}
+.status>svg {margin-right:-5px}
+.status small,.status .limit {color:#eef5ff}
+.status #free.low {color:#b01422;background:white;border-radius:4px;box-shadow:0 0 0 2px white}
+.logout:focus-visible {outline-color:white}
+.status div {flex:none}
 .status strong,.status span {white-space:nowrap;letter-spacing:-.025em}
-.limit {color:var(--muted);font-size:12px}
-#logout {width:44px;color:var(--muted);margin:0 -10px 0 auto;flex:none}
+.limit {font-size:12px}
+.logout {width:44px;margin:0 -10px 0 auto;flex:none}
 .warning,.error,.low {color:var(--red)}
 .warning,.error {font-size:14px;margin-top:12px}
 #count {font-size:15px;color:var(--muted);font-weight:500;margin-left:4px}
@@ -63,11 +80,11 @@ small {display:block;color:var(--muted);font-size:12px}
 .emptyIcon {color:var(--accent);background:var(--tint);border-radius:22px;width:70px;height:70px;display:grid;place-items:center;margin:0 auto 20px}
 .emptyIcon svg {width:36px;height:36px;stroke-width:1.5}
 #empty p {line-height:1.5}
-#add {position:fixed;right:max(calc(50% - 312px),calc(env(safe-area-inset-right) + 22px));bottom:calc(24px + env(safe-area-inset-bottom));width:58px;height:58px;background:#1565fa;border-radius:50%;color:white;box-shadow:0 6px 18px #1565fa45}
+#add {position:fixed;right:max(calc(50% - 312px),calc(env(safe-area-inset-right) + 22px));bottom:calc(24px + env(safe-area-inset-bottom));width:58px;height:58px;background:var(--brand);border-radius:50%;color:white;box-shadow:0 6px 18px #1565fa45}
 #add svg {width:32px;height:32px}
-#auth {display:grid;place-items:center;min-height:94vh;min-height:94dvh;padding:18px}
+#auth {display:grid;place-items:center;min-height:80vh;min-height:80dvh;padding:18px}
 #loginForm {padding:30px 24px;width:min(100%,360px);text-align:center;box-shadow:0 6px 32px #10245206}
-#loginForm h1 {margin:8px 0 28px}
+#loginForm h1 {font-size:26px;margin:8px 0 28px}
 label {text-align:left;display:block;font-weight:500;font-size:14px;margin-top:17px}
 input,.field {display:flex;min-width:0;width:100%;border-radius:12px;padding:13px 14px;background:var(--bg);margin-top:6px;font-size:16px;font-weight:400}
 .field {align-items:center;gap:8px}
@@ -87,12 +104,13 @@ input,.field {display:flex;min-width:0;width:100%;border-radius:12px;padding:13p
 #recentList [aria-selected=true] {background:var(--tint);color:var(--accent)}
 @media(hover:hover){#recentList [role=option]:hover {background:var(--tint)}}
 .primary,.destructive,.subtle {width:100%;padding:13px;border-radius:13px;margin-top:14px;font-weight:600}
-.primary {background:#1565fa;color:white;margin-top:24px}
+.primary {background:var(--brand);color:white;margin-top:24px}
 .destructive {color:var(--red);background:var(--rose)}
 .subtle {color:var(--accent);margin-top:5px}
 dialog {max-width:100%;width:min(100%,460px);color:var(--ink);border:0;margin:auto auto 0;border-radius:24px 24px 0 0;max-height:92dvh;overflow:auto;padding:16px 21px calc(22px + env(safe-area-inset-bottom))}
 dialog::backdrop {background:#10182b66}
 #sheetTitle {outline:none;overflow-wrap:anywhere}
+#sheet :is(.subtle,#dismiss):focus-visible {outline:none;background:var(--line)}
 @media (prefers-reduced-motion:no-preference) {
   dialog[open] {animation:sheet-in 200ms ease-out}
   dialog[open]::backdrop {animation:fade-in 200ms ease-out}
@@ -105,10 +123,7 @@ dialog h2 {margin:0;font-size:21px}
 dialog p {margin-top:14px}
 #preview {color:var(--accent);font-weight:500}
 #loading {margin-top:40vh;text-align:center;color:var(--muted)}
-#connection {position:fixed;top:env(safe-area-inset-top);width:100%;padding:8px;background:var(--red);color:white;text-align:center;font-size:14px;z-index:5}
 #toast {position:fixed;bottom:calc(96px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);padding:12px 18px;background:var(--ink);color:var(--surface);font-size:14px;border-radius:14px;width:max-content;max-width:90%;overflow-wrap:anywhere;box-shadow:0 6px 18px #0001}
-.back {color:var(--accent);margin:7px 0 12px -6px;gap:2px}
-.back svg {transform:rotate(180deg)}
 .details {padding:18px 18px 0}
 .details .title {margin:15px 0 10px}
 .details h2 {margin:0;font-size:21px}
@@ -131,7 +146,7 @@ dialog p {margin-top:14px}
   .status:has(#siteName:not([hidden])) {font-size:13px}
 }
 @media(max-width:370px){
-  #home:has(#siteName:not([hidden])) {padding-inline:10px}
+  #home:has(#siteName:not([hidden])) {--pad:10px}
   .status {gap:12px;font-size:13px}
   .status:has(#siteName:not([hidden])) {font-size:12px}
   .status small,.status .limit {font-size:11px}

@@ -1,0 +1,80 @@
+package recorder
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// installTool provides a shell stub for a single media executable.
+func installTool(t *testing.T, dir, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nset -e\n"+body+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRecord verifies probe replay, AAC conversion and failure reporting without network access.
+func TestRecord(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("PASSWORD_HASH", "private")
+	installTool(t, dir, "streamlink", `test -z "$PASSWORD_HASH"
+ echo connected >&2
+ printf 'sample media'`)
+	installTool(t, dir, "ffprobe", `cat >/dev/null; echo aac`)
+	installTool(t, dir, "ffmpeg", `case "$*" in *aac_adtstoasc*) cat ;; *) exit 1 ;; esac`)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	var logs logBuffer
+	if err := record(ctx, source, &out, &logs); err != nil || out.String() != "sample media" || logs.String() != "connected" {
+		t.Fatal(err, out.String(), logs.String())
+	}
+	installTool(t, dir, "ffmpeg", "exit 1")
+	if err := record(ctx, source, io.Discard, io.Discard); !errors.Is(err, errMux) {
+		t.Fatal(err)
+	}
+	installTool(t, dir, "streamlink", "exit 1")
+	if err := record(ctx, source, io.Discard, io.Discard); err == nil || errors.Is(err, errMux) {
+		t.Fatal(err)
+	}
+}
+
+// TestWatcherEOF verifies that closing the server's control pipe kills the whole group.
+func TestWatcherEOF(t *testing.T) {
+	group, err := newProcessGroup(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer group.watcher.Wait()
+	defer group.control.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	cmd := group.command(ctx, "/bin/sh", "-c", "sleep 30 & echo ready; wait")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready := make([]byte, 6)
+	if _, err = io.ReadFull(stdout, ready); err != nil || strings.TrimSpace(string(ready)) != "ready" {
+		t.Fatal(err)
+	}
+	group.control.Close()
+	// A surviving grandchild would hold stdout open after its parent exits.
+	if _, err = io.Copy(io.Discard, stdout); err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Wait(); err == nil || ctx.Err() != nil {
+		t.Fatalf("group did not stop on EOF: %v", err)
+	}
+}

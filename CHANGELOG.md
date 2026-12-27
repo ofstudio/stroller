@@ -2,12 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
-The format is based on Keep a Changelog, and this project adheres to Semantic Versioning.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+This file is updated only when a new version `vX.Y.Z` is released on `main`.
+It covers user-visible changes and fixes. Technical details are included only
+when necessary. Internal refactoring, documentation and tooling are omitted.
+
+## [0.0.1] - 2026-12-27
 
 ### Added
 
-- Record live streams to MP4 and manage them from a mobile browser.
-- Set, change or remove a recording timer.
-- Stop recordings automatically when free disk space runs low.
+- Initial release

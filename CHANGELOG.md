@@ -9,6 +9,22 @@ This file is updated only when a new version `vX.Y.Z` is released on `main`.
 It covers user-visible changes and fixes. Technical details are included only
 when necessary. Internal refactoring, documentation and tooling are omitted.
 
+## [0.0.3] - 2026-12-27
+
+### Added
+
+- Automatic reconnection after stream interruptions
+
+### Changed
+
+- Recording from public sources only
+
+### Fixed
+
+- Recording stop and error handling
+- Sign-in and session handling
+- Recording controls
+
 ## [0.0.2] - 2026-12-27
 
 ### Fixed

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -66,14 +67,15 @@ type Status struct {
 
 // job owns the file and cancellation state until all recording processes exit.
 type job struct {
-	Recording                    // Metadata shared with the client
-	file      *os.File           // Open destination owned by the manager
-	info      fs.FileInfo        // Original file identity for safe comparisons
-	cancel    context.CancelFunc // Stops the source and initiates MP4 finalization
-	log       *slog.Logger       // Server events correlated by recording ID
-	logs      logBuffer          // Bounded diagnostics from all media processes
-	timer     *time.Timer        // Stop timer, nil when the recording is unlimited
-	reason    string             // First stop reason, empty while running
+	Recording                     // Metadata shared with the client
+	file       *os.File           // Open destination owned by the manager
+	info       fs.FileInfo        // Original file identity for safe comparisons
+	cancel     context.CancelFunc // Stops the source and initiates MP4 finalization
+	log        *slog.Logger       // Server events correlated by recording ID
+	logs       logBuffer          // Bounded diagnostics from all media processes
+	timer      *time.Timer        // Stop timer, nil when the recording is unlimited
+	stopReason string             // First stop request, empty for natural completion
+	reason     string             // Final result published to the user
 }
 
 // Manager coordinates active recordings and monitors available disk space.
@@ -261,15 +263,23 @@ func (m *Manager) finish(j *job, err error) {
 			j.log.Info("[storage] removed empty file")
 		}
 	}
-	if j.reason == "" {
-		switch {
-		case errors.Is(err, errMux):
-			j.reason = "codec"
-		case err != nil || statErr != nil || closeErr != nil || info.Size() == 0:
-			j.reason = "error"
-		default:
-			j.reason = "ended"
-		}
+	// Only source cancellation is expected. Independent finalization failures take priority.
+	if j.stopReason != "" && err == context.Canceled {
+		err = nil
+	}
+	switch {
+	case statErr != nil || closeErr != nil || errors.Is(err, errWrite) || errors.Is(err, syscall.ENOSPC):
+		j.reason = "disk"
+	case errors.Is(err, errMux):
+		j.reason = "codec"
+	case err != nil:
+		j.reason = "error"
+	case j.stopReason != "":
+		j.reason = j.stopReason
+	case info.Size() == 0:
+		j.reason = "error"
+	default:
+		j.reason = "ended"
 	}
 	delete(m.jobs, j.ID)
 	j.logFinish(len(m.jobs), info, err, statErr, closeErr)
@@ -288,10 +298,13 @@ func (j *job) logFinish(active int, info fs.FileInfo, err, statErr, closeErr err
 		slog.Duration("duration", time.Since(j.Started)),
 		slog.Int("active", active),
 	}
+	if j.stopReason != "" {
+		fields = append(fields, slog.String("stop_reason", j.stopReason))
+	}
 	if statErr == nil {
 		fields = append(fields, slog.Int64("size_bytes", info.Size()))
 	}
-	if j.reason == "error" || j.reason == "codec" {
+	if err != nil || j.reason == "error" || j.reason == "codec" {
 		level = slog.LevelError
 		if err != nil {
 			fields = append(fields, slog.Any("error", err))
@@ -314,11 +327,11 @@ func (j *job) logFinish(active int, info fs.FileInfo, err, statErr, closeErr err
 
 // stop preserves the first stop reason and requests cancellation. The caller must hold m.mu.
 func (m *Manager) stop(j *job, reason string) {
-	if j.reason != "" {
+	if j.stopReason != "" {
 		return
 	}
 	j.log.Info("[recorder] stop requested", "reason", reason)
-	j.reason = reason
+	j.stopReason = reason
 	j.State = "stopping"
 	if j.timer != nil {
 		j.timer.Stop()
@@ -374,7 +387,7 @@ func (m *Manager) Timer(id string, minutes *int) error {
 	if j == nil {
 		return fs.ErrNotExist
 	}
-	if j.reason != "" {
+	if j.stopReason != "" {
 		return ErrActive
 	}
 	previous := j.Deadline

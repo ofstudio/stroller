@@ -9,11 +9,15 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
-var errMux = errors.New("failed to mux MP4")
+var (
+	errMux   = errors.New("failed to mux MP4")
+	errWrite = errors.New("failed to write recording")
+)
 
 // processGroup isolates the media tools and their descendants for one recording.
 type processGroup struct {
@@ -65,10 +69,14 @@ func (n *sourceNetwork) record(ctx context.Context, url string, dst, logs io.Wri
 	defer group.watcher.Wait()
 	defer group.control.Close()
 
-	stream := group.command(ctx, "streamlink", "--http-proxy", proxy, "--no-config", "--no-plugin-cache", "--no-plugin-sideloading",
+	sourceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream := group.command(sourceCtx, "streamlink", "--http-proxy", proxy, "--no-config", "--no-plugin-cache", "--no-plugin-sideloading",
 		"--http-ignore-env", "--webbrowser", "no", "--stdout", "--retry-streams", "2", "--retry-max", "3",
 		"--retry-open", "3", "--stream-segment-attempts", "5", "--stream-segment-threads", "3",
 		"--stream-segment-timeout", "15", "--stream-timeout", "60", url, "best")
+	// Let Streamlink remove its FIFOs and stop any helper processes before forcing shutdown.
+	stream.Cancel = func() error { return stream.Process.Signal(os.Interrupt) }
 	// Keep source diagnostics separate from FFmpeg output for the final event.
 	var diagnostics logBuffer
 	stream.Stderr = io.MultiWriter(logs, &diagnostics)
@@ -77,17 +85,22 @@ func (n *sourceNetwork) record(ctx context.Context, url string, dst, logs io.Wri
 		return fmt.Errorf("open streamlink pipe: %w", err)
 	}
 	if err = stream.Start(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return context.Canceled
+		}
 		return fmt.Errorf("start streamlink: %w", err)
 	}
 	log.InfoContext(ctx, "[streamlink] source started", "pid", stream.Process.Pid, "quality", "best")
 
+	var forced atomic.Bool
 	done := make(chan struct{})
 	defer close(done)
 	// Bound shutdown even if a descendant holds Streamlink’s output pipe open.
-	stop := context.AfterFunc(ctx, func() {
+	stop := context.AfterFunc(sourceCtx, func() {
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
+			forced.Store(true)
 			log.WarnContext(ctx, "[recorder] forcing process group shutdown", "pgid", group.watcher.Process.Pid)
 			group.control.Close()
 		}
@@ -97,23 +110,41 @@ func (n *sourceNetwork) record(ctx context.Context, url string, dst, logs io.Wri
 	// Replay the probe bytes so no media is lost during codec detection.
 	head := make([]byte, 256<<10)
 	count, _ := io.ReadFull(input, head)
+	if count > 0 {
+		if err := group.mux(input, head[:count], dst); err != nil {
+			cancel()
+			_ = stream.Wait()
+			return err
+		}
+	}
+	// Wait for cleanup even when the source closed stdout before exiting.
+	err = stream.Wait()
+	if ctx.Err() != nil && interrupted(err, forced.Load()) {
+		return ctx.Err()
+	}
 	if count == 0 {
-		group.control.Close()
-		if waitErr := stream.Wait(); waitErr != nil {
-			return sourceFailure(fmt.Errorf("streamlink returned no data: %w", waitErr), &diagnostics)
+		if err != nil {
+			return sourceFailure(fmt.Errorf("streamlink returned no data: %w", err), &diagnostics)
 		}
 		return sourceFailure(errors.New("streamlink returned no data"), &diagnostics)
 	}
-	err = group.mux(input, head[:count], dst)
 	if err != nil {
-		group.control.Close()
-		_ = stream.Wait()
-		return err
-	}
-	if err := stream.Wait(); err != nil {
 		return sourceFailure(fmt.Errorf("streamlink: %w", err), &diagnostics)
 	}
 	return nil
+}
+
+// interrupted recognizes the normal source exit codes after a requested stop.
+func interrupted(err error, forced bool) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	status := exit.Sys().(syscall.WaitStatus)
+	return exit.ExitCode() == 130 || status.Signal() == syscall.SIGINT || (forced && status.Signal() == syscall.SIGKILL)
 }
 
 // needsAACFilter detects AAC before muxing to convert ADTS headers for MP4.
@@ -142,7 +173,8 @@ func (g *processGroup) mux(input io.ReadCloser, head []byte, dst io.Writer) erro
 	args = append(args, "-movflags", "+frag_keyframe+delay_moov+default_base_moof",
 		"-frag_duration", "2000000", "-f", "mp4", "pipe:1")
 	mux := g.command(context.Background(), "ffmpeg", args...)
-	mux.Stdout = &recordingWriter{Writer: dst, log: g.log}
+	output := &recordingWriter{Writer: dst, log: g.log}
+	mux.Stdout = output
 	stdin, err := mux.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("open ffmpeg pipe: %w", err)
@@ -162,6 +194,10 @@ func (g *processGroup) mux(input io.ReadCloser, head []byte, dst io.Writer) erro
 	err = mux.Wait()
 	input.Close()
 	copyErr := <-copied
+	// Wait joins the stdout pump. Its write error can also make FFmpeg exit nonzero.
+	if output.err != nil {
+		return fmt.Errorf("%w: %w", errWrite, output.err)
+	}
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
@@ -179,12 +215,19 @@ func (g *processGroup) mux(input io.ReadCloser, head []byte, dst io.Writer) erro
 type recordingWriter struct {
 	io.Writer              // Recording destination owned by the manager
 	log       *slog.Logger // Server events for this recording
+	err       error        // First destination failure, read only after Wait
 	started   bool         // Whether FFmpeg has written any MP4 data
 }
 
 // Write reports the first successful write once, independently of dashboard polling.
 func (w *recordingWriter) Write(p []byte) (int, error) {
 	n, err := w.Writer.Write(p)
+	if n < len(p) && err == nil {
+		err = io.ErrShortWrite
+	}
+	if w.err == nil {
+		w.err = err
+	}
 	if !w.started && n > 0 {
 		w.started = true
 		w.log.Info("[recorder] first MP4 data written")

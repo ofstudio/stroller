@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -269,5 +270,43 @@ func TestLogLimits(t *testing.T) {
 	buf.Write([]byte(strings.Repeat("line\n", 250)))
 	if strings.Count(buf.String(), "line") != 200 {
 		t.Fatal("incorrect line limit")
+	}
+}
+
+// TestFinalizationFailure preserves an independent failure after a requested stop.
+func TestFinalizationFailure(t *testing.T) {
+	for reason, failure := range map[string]error{"codec": errMux, "disk": syscall.ENOSPC, "error": io.ErrUnexpectedEOF} {
+		// Drive the timer and manual cancel paths deterministically.
+		synctest.Test(t, func(t *testing.T) {
+			m, events := newManager(t)
+			// Fail only after cancellation, simulating a failed final fragment.
+			m.run = func(ctx context.Context, _ string, file, _ io.Writer, _ *slog.Logger) error {
+				io.WriteString(file, "partial")
+				<-ctx.Done()
+				return failure
+			}
+			minutes := 1
+			r, err := m.Start(Request{"partial", source, &minutes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop := "manual"
+			if reason == "disk" {
+				stop = "timer"
+				time.Sleep(time.Minute)
+			} else if err := m.Stop(r.ID); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			s, err := m.Status()
+			if err != nil || len(s.Files) != 1 || len(s.Events) != 1 || s.Events[0].Reason != reason {
+				t.Fatal(s, err)
+			}
+			for _, want := range []string{"level=ERROR", "stop_reason=" + stop, failure.Error()} {
+				if !strings.Contains(events.String(), want) {
+					t.Fatal(events)
+				}
+			}
+		})
 	}
 }

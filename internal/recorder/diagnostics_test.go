@@ -39,8 +39,8 @@ exit 1`)
 		}
 	}
 	events.Reset()
-	j.reason = "manual"
-	j.logFinish(0, info, err, nil, nil)
+	j.stopReason, j.reason = "manual", "manual"
+	j.logFinish(0, info, nil, nil, nil)
 	if strings.Contains(events.String(), "cause=") || !strings.Contains(events.String(), "level=INFO") {
 		t.Fatal("reported a failure after manual stop")
 	}

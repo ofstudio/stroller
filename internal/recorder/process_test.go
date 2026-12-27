@@ -88,3 +88,47 @@ func TestWatcherEOF(t *testing.T) {
 		t.Fatalf("group did not stop on EOF: %v", err)
 	}
 }
+
+// TestSourceShutdown checks graceful SIGINT cleanup and the five-second fallback.
+func TestSourceShutdown(t *testing.T) {
+	for _, mode := range []string{"graceful", "forced"} {
+		// The source emits no media, so only the Streamlink process needs a stub.
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			trap := "trap 'echo cleaned >&2; exit 130' INT"
+			if mode == "forced" {
+				trap = "trap '' INT"
+			}
+			installTool(t, dir, "streamlink", trap+"\necho ready >&2\nwhile :; do sleep 0.1; done")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var logs logBuffer
+			var events bytes.Buffer
+			done := make(chan error, 1)
+			// Wait for the trap to be installed before cancelling the process.
+			go func() {
+				done <- (&sourceNetwork{}).record(ctx, source, io.Discard, &logs, slog.New(slog.NewTextHandler(&events, nil)))
+			}()
+			deadline := time.Now().Add(4 * time.Second)
+			for !strings.Contains(logs.String(), "ready") {
+				if time.Now().After(deadline) {
+					t.Fatal("source did not start")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+			case <-time.After(8 * time.Second):
+				t.Fatal("source not stopped")
+			}
+			if strings.Contains(logs.String(), "cleaned") != (mode == "graceful") || strings.Contains(events.String(), "forcing") != (mode == "forced") {
+				t.Fatal(logs.String(), events.String())
+			}
+		})
+	}
+}

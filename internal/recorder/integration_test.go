@@ -4,6 +4,7 @@ package recorder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -118,6 +120,15 @@ func TestHLS(t *testing.T) {
 		})
 	}
 
+	// Verify actual FFmpeg pipe failure precedence without filling the disk.
+	t.Run("full disk", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		err := m.network.record(ctx, server.URL+"/video.m3u8", fullDisk{}, io.Discard, slog.Default())
+		if !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, errWrite) || errors.Is(err, errMux) {
+			t.Fatal(err)
+		}
+	})
 	// The real Streamlink client must route variant requests through the proxy.
 	t.Run("nested playlist", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
@@ -129,3 +140,9 @@ func TestHLS(t *testing.T) {
 		}
 	})
 }
+
+// fullDisk simulates a destination with no remaining space.
+type fullDisk struct{}
+
+// Write fails every output fragment like an exhausted filesystem.
+func (fullDisk) Write([]byte) (int, error) { return 0, syscall.ENOSPC }

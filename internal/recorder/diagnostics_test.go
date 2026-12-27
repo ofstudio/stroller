@@ -49,13 +49,15 @@ exit 1`)
 // TestSourceDetails checks classification and prevents stale or untrusted fields.
 func TestSourceDetails(t *testing.T) {
 	for message, want := range map[string]string{
-		"Read timed out":                         "cause=timeout",
-		"Connection refused":                     "cause=connection_failed",
-		"No playable streams found on this URL":  "cause=no_streams",
-		"403 Client Error: Forbidden":            "http_status=403 cause=http_error",
-		"503 Server Error: Unavailable":          "http_status=503 cause=http_error",
-		"NameResolutionError host='secret@host'": "cause=dns_resolution_failed",
-		"unknown error with secret":              "",
+		"Read timed out":                        "cause=timeout",
+		"Connection refused":                    "cause=connection_failed",
+		"No playable streams found on this URL": "cause=no_streams",
+		"503 Server Error: Unavailable\n[cli][error] 403 Client Error: Forbidden\nerror: No playable streams found on this URL": "http_status=403 cause=http_error",
+		"Tunnel connection failed: 403 Forbidden": "http_status=403 cause=http_error",
+		"403 Client Error: Forbidden":             "http_status=403 cause=http_error",
+		"503 Server Error: Unavailable":           "http_status=503 cause=http_error",
+		"NameResolutionError host='secret@host'":  "cause=dns_resolution_failed",
+		"unknown error with secret":               "",
 	} {
 		var got []string
 		for _, field := range sourceDetails("[cli][error] NameResolutionError host='stale'\n[cli][error] " + message) {

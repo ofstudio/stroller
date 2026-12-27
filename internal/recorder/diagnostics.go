@@ -32,6 +32,7 @@ var (
 	sourceHost   = regexp.MustCompile(`(?:Failed to resolve |host=)['"]([a-zA-Z0-9.-]{1,253})['"]`)
 	sourceErrno  = regexp.MustCompile(`\[Errno (-?[0-9]{1,6})\]`)
 	sourceStatus = regexp.MustCompile(`\b([45][0-9]{2}) (?:Client|Server) Error\b`)
+	tunnelStatus = regexp.MustCompile(`Tunnel connection failed: ([45][0-9]{2})\b`)
 )
 
 // sourceDetails classifies the last attempt without copying arbitrary messages into slog.
@@ -39,6 +40,10 @@ func sourceDetails(output string) []slog.Attr {
 	// Streamlink may retry several times before reporting a different failure.
 	if i := strings.LastIndex(output, "[cli][error]"); i >= 0 {
 		output = output[i:]
+	}
+	status := sourceStatus.FindStringSubmatch(output)
+	if status == nil {
+		status = tunnelStatus.FindStringSubmatch(output)
 	}
 	var cause string
 	var fields []slog.Attr
@@ -49,16 +54,15 @@ func sourceDetails(output string) []slog.Attr {
 		cause = "timeout"
 	case strings.Contains(output, "Connection refused"), strings.Contains(output, "NewConnectionError"), strings.Contains(output, "ConnectionError"):
 		cause = "connection_failed"
+	case status != nil:
+		// Streamlink appends a generic no-streams summary after the last HTTP failure.
+		code, _ := strconv.Atoi(status[1])
+		cause = "http_error"
+		fields = append(fields, slog.Int("http_status", code))
 	case strings.Contains(output, "No playable streams found"), strings.Contains(output, "No streams found"):
 		cause = "no_streams"
 	default:
-		match := sourceStatus.FindStringSubmatch(output)
-		if match == nil {
-			return nil
-		}
-		status, _ := strconv.Atoi(match[1])
-		cause = "http_error"
-		fields = append(fields, slog.Int("http_status", status))
+		return nil
 	}
 	fields = append(fields, slog.String("cause", cause))
 	if match := sourceHost.FindStringSubmatch(output); match != nil {

@@ -5,6 +5,7 @@ services:
     stop_grace_period: 20s
     environment:
       RECORDINGS_DIR: /data
+      SITE_NAME: "${SITE_NAME:-}"
       MIN_FREE_GB: ${MIN_FREE_GB:?Set MIN_FREE_GB}
       LOGIN: ${LOGIN:?Set LOGIN}
       PASSWORD_HASH: ${PASSWORD_HASH:?Set PASSWORD_HASH}

@@ -32,9 +32,11 @@ small {display:block;color:var(--muted);font-size:12px}
 .panel,dialog,#loginForm {background:var(--surface);border-radius:18px;overflow:hidden}
 #home {display:flex;flex-direction:column;min-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));padding-bottom:12px}
 #home footer {display:flex;align-items:center;justify-content:center;gap:6px;margin-top:auto;padding-top:80px;color:var(--muted);font-size:12px}
+#siteName {min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:600;max-width:30%}
+.status:has(#siteName:not([hidden])) {gap:clamp(6px,2vw,14px)}
 .status {gap:clamp(10px,4vw,25px);padding:10px 0;border-bottom:1px solid var(--line);font-size:14px;font-variant-numeric:tabular-nums}
 .status>svg {color:var(--muted);margin-right:-5px}
-.status div {min-width:0}
+.status div,#logout {flex:none}
 .status strong,.status span {white-space:nowrap;letter-spacing:-.025em}
 .limit {color:var(--muted);font-size:12px}
 #logout {width:44px;color:var(--muted);margin:0 -10px 0 auto;flex:none}
@@ -105,5 +107,22 @@ dialog p {margin-top:14px}
 .square {width:13px;height:13px;background:currentColor;border-radius:3px}
 #log {font:12px/1.6 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface);padding:15px;border-radius:15px;min-height:128px;max-height:38vh;overflow:auto}
 @media(min-width:560px){dialog{--sheet-offset:10px;margin:auto;border-radius:24px;padding:22px 26px 26px}}
-@media(max-width:370px){.status>svg{display:none}.status{gap:9px;font-size:13px}.row{gap:10px;padding:13px 12px}.row small{font-size:12px}.stats strong{font-size:16px}}
-@media(max-width:370px){#add {bottom:calc(36px + env(safe-area-inset-bottom))}}
+@media(max-width:559px){
+  .status {gap:clamp(12px,4.5vw,25px)}
+  .status:has(#siteName:not([hidden])) {gap:clamp(8px,calc(5vw - 8px),15px)}
+  .status>svg {margin-right:-2px}
+}
+@media(max-width:410px){
+  .status>svg {width:19px;height:19px}
+  .status:has(#siteName:not([hidden])) {font-size:13px}
+}
+@media(max-width:370px){
+  #home:has(#siteName:not([hidden])) {padding-inline:10px}
+  .status {gap:12px;font-size:13px}
+  .status:has(#siteName:not([hidden])) {font-size:12px}
+  .status small,.status .limit {font-size:11px}
+  .row {gap:10px;padding:13px 12px}
+  .row small {font-size:12px}
+  .stats strong {font-size:16px}
+  #add {bottom:calc(36px + env(safe-area-inset-bottom))}
+}

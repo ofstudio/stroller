@@ -19,6 +19,7 @@ func Version() string { return version }
 
 // Config contains the validated settings for a single server instance.
 type Config struct {
+	SiteName       string        // Optional name displayed in the dashboard status bar
 	Dir            string        // Directory for recorded video files
 	MinFree        uint64        // Minimum available disk space in bytes
 	Account        *auth.Account // User account and active sessions
@@ -54,6 +55,7 @@ func Load() (Config, error) {
 		}
 	}
 	return Config{
+		SiteName:       strings.TrimSpace(os.Getenv("SITE_NAME")),
 		Dir:            os.Getenv("RECORDINGS_DIR"),
 		MinFree:        uint64(gb * (1 << 30)),
 		Account:        account,

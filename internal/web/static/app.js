@@ -131,6 +131,8 @@ function row(item, active) {
 
 // renderHome updates disk usage and job status while preserving unchanged file rows.
 function renderHome(s) {
+  text('siteName', s.siteName || '');
+  $('siteName').hidden = !s.siteName;
   text('used', size(s.used));
   text('free', s.diskError ? '—' : size(s.free));
   text('limit', size(s.minFree));

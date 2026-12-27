@@ -41,8 +41,14 @@ type downloadReader struct {
 	io.ReadSeeker // Seekable content for full and partial downloads
 }
 
+// statusResponse adds the optional site label to the authenticated dashboard.
+type statusResponse struct {
+	recorder.Status        // Current recordings and disk usage
+	SiteName        string `json:"siteName,omitempty"` // Display name omitted for unnamed sites
+}
+
 // Handler serves the embedded client and protects the recording API with session cookies.
-func Handler(account *auth.Account, m *recorder.Manager, secure bool, log *slog.Logger) http.Handler {
+func Handler(account *auth.Account, m *recorder.Manager, secure bool, siteName string, log *slog.Logger) http.Handler {
 	a := api{account, m, secure}
 	files, _ := fs.Sub(assets, "static")
 	mux := http.NewServeMux()
@@ -53,7 +59,7 @@ func Handler(account *auth.Account, m *recorder.Manager, secure bool, log *slog.
 	// Return a consistent snapshot of disk usage, jobs and files.
 	private.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		s, err := m.Status()
-		reply(w, s, err)
+		reply(w, statusResponse{Status: s, SiteName: siteName}, err)
 	})
 	// Reserve the name before reporting a successful start.
 	private.HandleFunc("POST /api/recordings", func(w http.ResponseWriter, r *http.Request) {

@@ -20,6 +20,7 @@ func TestLoad(t *testing.T) {
 	t.Setenv("RECORDINGS_DIR", dir)
 	t.Setenv("MIN_FREE_GB", "1.5")
 	t.Setenv("LOGIN", "user")
+	t.Setenv("SITE_NAME", "  Дом  ")
 	t.Setenv("PASSWORD_HASH", testutil.PasswordHash)
 	for _, key := range []string{"RECORDINGS_DIR", "MIN_FREE_GB", "LOGIN", "PASSWORD_HASH"} {
 		// Isolate each missing variable from the other settings.
@@ -48,10 +49,16 @@ func TestLoad(t *testing.T) {
 		}
 	}
 	c, err := Load()
-	if err != nil || c.InsecureCookie || c.Dir != dir || c.MinFree != 1536<<20 || c.Account == nil || Version() != "dev" {
+	if err != nil || c.SiteName != "Дом" || c.InsecureCookie || c.Dir != dir || c.MinFree != 1536<<20 || c.Account == nil || Version() != "dev" {
 		t.Fatalf("config: %+v %v", c, err)
 	}
 
+	for _, name := range []string{"", "   "} {
+		t.Setenv("SITE_NAME", name)
+		if cfg, err := Load(); err != nil || cfg.SiteName != "" {
+			t.Fatalf("blank site name: %q, %v", cfg.SiteName, err)
+		}
+	}
 	for _, value := range []string{"true", "false", "", "invalid"} {
 		// Only an explicit true value should disable the Secure attribute.
 		t.Run("cookie-"+value, func(t *testing.T) {

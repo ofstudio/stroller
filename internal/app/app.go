@@ -39,7 +39,7 @@ func serve(ctx context.Context, addr string, log *slog.Logger) error {
 	defer manager.Close()
 	srv := http.Server{
 		Addr:              addr,
-		Handler:           web.Handler(cfg.Account, manager, !cfg.InsecureCookie, log),
+		Handler:           web.Handler(cfg.Account, manager, !cfg.InsecureCookie, cfg.SiteName, log),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		IdleTimeout:       60 * time.Second,

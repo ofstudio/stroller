@@ -38,7 +38,7 @@ func TestAPI(t *testing.T) {
 	manager := recorder.New(store, 0, slog.Default())
 	defer manager.Close()
 	var events bytes.Buffer
-	h := Handler(account, manager, true, slog.New(slog.NewTextHandler(&events, nil)))
+	h := Handler(account, manager, true, "Дом", slog.New(slog.NewTextHandler(&events, nil)))
 	var cookie *http.Cookie
 	// Reuse the current session and check the response status for every request.
 	call := func(method, path, body string, want int, headers ...string) *httptest.ResponseRecorder {
@@ -83,7 +83,7 @@ func TestAPI(t *testing.T) {
 	if events.Len() != before {
 		t.Fatal("dashboard polling should only be logged at DEBUG")
 	}
-	if !strings.Contains(w.Body.String(), "Эфир") || w.Header().Get("Cache-Control") != "no-store" {
+	if !strings.Contains(w.Body.String(), `"siteName":"Дом"`) || !strings.Contains(w.Body.String(), "Эфир") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal(w.Body)
 	}
 	call("GET", "/api/recordings/private-path", "", 404)
@@ -186,7 +186,7 @@ func TestSessionCookies(t *testing.T) {
 			defer store.Close()
 			manager := recorder.New(store, 0, slog.Default())
 			defer manager.Close()
-			h := Handler(account, manager, secure, slog.Default())
+			h := Handler(account, manager, secure, "", slog.Default())
 			var cookie *http.Cookie
 			// Carry the issued token through login, renewal and logout.
 			check := func(method, path, body string, want, age int) {
@@ -198,6 +198,9 @@ func TestSessionCookies(t *testing.T) {
 				}
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, r)
+				if path == "/api/status" && strings.Contains(w.Body.String(), "siteName") {
+					t.Fatal("empty site name should be omitted")
+				}
 				cookies := w.Result().Cookies()
 				if w.Code != want || len(cookies) != 1 {
 					t.Fatalf("%s: status %d, cookies %d", path, w.Code, len(cookies))

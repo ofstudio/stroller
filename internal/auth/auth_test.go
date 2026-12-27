@@ -52,6 +52,51 @@ func TestAccount(t *testing.T) {
 	}
 }
 
+// TestLoginThrottle checks that only the configured login uses the password budget.
+func TestLoginThrottle(t *testing.T) {
+	a, err := New("user", testutil.PasswordHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{"", "User", "user ", " user", "other", "use", "users"} {
+		if token, err := a.Login(login, "password"); err != ErrLogin || token != "" {
+			t.Fatalf("unexpected result for unknown login: %v", err)
+		}
+	}
+	if a.failures != 0 || !a.reset.IsZero() || a.signingIn {
+		t.Fatal("unknown logins changed the throttle")
+	}
+	if _, err := a.Login("user", "password"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an in-flight password check without depending on bcrypt timing.
+	a.signingIn = true
+	if _, err := a.Login("other", "password"); err != ErrLogin || !a.signingIn {
+		t.Fatal("unknown login interfered with a password check")
+	}
+	if _, err := a.Login("user", "password"); err != ErrLimited {
+		t.Fatal("concurrent password check allowed")
+	}
+	a.signingIn = false
+
+	for i := 1; i <= 6; i++ {
+		if _, err := a.Login("user", "bad"); err != ErrLogin {
+			t.Fatal(err)
+		}
+		if _, err := a.Login("other", "password"); err != ErrLogin || a.failures != i {
+			t.Fatal("unknown login changed the failure count or exposed the limit")
+		}
+	}
+	if _, err := a.Login("user", "password"); err != ErrLimited {
+		t.Fatal("expected throttling after six failures")
+	}
+	a.reset = time.Now().Add(-time.Second)
+	if _, err := a.Login("user", "password"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestPasswordLength protects the 72-byte bcrypt boundary against silent truncation.
 func TestPasswordLength(t *testing.T) {
 	// Generated with htpasswd from 72 ASCII zeros.

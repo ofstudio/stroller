@@ -85,7 +85,12 @@ func TestAPI(t *testing.T) {
 	call("GET", file, "", 401)
 	call("DELETE", file, "", 401)
 	call("POST", "/api/login", login, 403, "Sec-Fetch-Site", "cross-site")
-	call("POST", "/api/login?token=private-query", `{"login":"private-user","password":"private-password"}`, 401)
+	// Both credential errors must look alike and leave the browser signed out.
+	unknown := call("POST", "/api/login?token=private-query", `{"login":"private-user","password":"private-password"}`, 401)
+	wrong := call("POST", "/api/login", `{"login":"user","password":"private-password"}`, 401)
+	if unknown.Body.String() != wrong.Body.String() || unknown.Header().Get("Set-Cookie") != "" || wrong.Header().Get("Set-Cookie") != "" {
+		t.Fatal("inconsistent login rejection or unexpected cookie")
+	}
 	call("POST", "/api/login", login+"{}", 400)
 	call("POST", "/api/login", `{"extra":1}`, 400)
 	w := call("POST", "/api/login", login, 204)
@@ -166,6 +171,12 @@ func TestAPI(t *testing.T) {
 	call("POST", "/api/logout", "", 204)
 	cookie = old
 	call("GET", "/api/status", "", 401)
+	// Only the configured login reports a depleted password budget.
+	for range 6 {
+		call("POST", "/api/login", `{"login":"user","password":"private-password"}`, 401)
+	}
+	call("POST", "/api/login", login, 429)
+	call("POST", "/api/login", `{"login":"private-user","password":"password"}`, 401)
 	// Wait for logging of the full download before reading the shared buffer.
 	server.Close()
 	for _, want := range []string{"missing session", "expired or invalid session", "invalid credentials", "[auth] login failed", "[auth] logged in", "[auth] logged out", "[storage] recording deleted",

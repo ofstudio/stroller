@@ -3,6 +3,8 @@ package auth
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"regexp"
 	"sync"
@@ -25,7 +27,7 @@ var (
 // Account authenticates a single user and tracks independent device sessions.
 // Safe for concurrent use.
 type Account struct {
-	login     string               // Configured username
+	loginHash [sha256.Size]byte    // Fixed-size digest of the configured login
 	hash      []byte               // bcrypt hash supplied by the administrator
 	mu        sync.Mutex           // Protects sessions and login throttling
 	sessions  map[string]time.Time // Sliding expiration time by session token
@@ -40,12 +42,18 @@ func New(login, hash string) (*Account, error) {
 	if _, err := bcrypt.Cost(encoded); err != nil || !hashFormat.Match(encoded) {
 		return nil, errors.New("invalid PASSWORD_HASH")
 	}
-	return &Account{login: login, hash: encoded, sessions: make(map[string]time.Time)}, nil
+	return &Account{loginHash: sha256.Sum256([]byte(login)), hash: encoded, sessions: make(map[string]time.Time)}, nil
 }
 
 // Login starts a session or returns ErrLogin for invalid credentials.
-// ErrLimited signals a concurrent password check or too many failed attempts.
+// Only the configured login can consume password attempts or receive ErrLimited.
 func (a *Account) Login(login, password string) (string, error) {
+	// Reject unknown logins before reserving the single bcrypt slot.
+	digest := sha256.Sum256([]byte(login))
+	if subtle.ConstantTimeCompare(digest[:], a.loginHash[:]) != 1 {
+		return "", ErrLogin
+	}
+
 	a.mu.Lock()
 	now := time.Now()
 	if !now.Before(a.reset) {
@@ -61,7 +69,7 @@ func (a *Account) Login(login, password string) (string, error) {
 
 	// Check outside the lock so other devices can still refresh their sessions.
 	// Reject longer inputs explicitly to avoid matching a truncated bcrypt password.
-	valid := len(password) > 0 && len(password) <= 72 && bcrypt.CompareHashAndPassword(a.hash, []byte(password)) == nil && login == a.login
+	valid := len(password) > 0 && len(password) <= 72 && bcrypt.CompareHashAndPassword(a.hash, []byte(password)) == nil
 
 	a.mu.Lock()
 	defer a.mu.Unlock()

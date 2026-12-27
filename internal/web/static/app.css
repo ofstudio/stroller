@@ -30,6 +30,8 @@ small {display:block;color:var(--muted);font-size:12px}
 .title,.status,.stats,dialog header,.live {display:flex;align-items:center}
 .title {gap:10px;margin:24px 0}
 .panel,dialog,#loginForm {background:var(--surface);border-radius:18px;overflow:hidden}
+#home {display:flex;flex-direction:column;min-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));padding-bottom:12px}
+#home footer {display:flex;align-items:center;justify-content:center;gap:6px;margin-top:auto;padding-top:80px;color:var(--muted);font-size:12px}
 .status {gap:clamp(10px,4vw,25px);padding:10px 0;border-bottom:1px solid var(--line);font-size:14px;font-variant-numeric:tabular-nums}
 .status>svg {color:var(--muted);margin-right:-5px}
 .status div {min-width:0}
@@ -57,7 +59,7 @@ small {display:block;color:var(--muted);font-size:12px}
 #empty {text-align:center;padding:clamp(36px,12vh,112px) 0}
 .emptyIcon {color:var(--accent);background:var(--tint);border-radius:22px;width:70px;height:70px;display:grid;place-items:center;margin:0 auto 20px}
 .emptyIcon svg {width:36px;height:36px;stroke-width:1.5}
-#empty p {margin-top:8px;line-height:1.5}
+#empty p {line-height:1.5}
 #add {position:fixed;right:max(calc(50% - 312px),calc(env(safe-area-inset-right) + 22px));bottom:calc(24px + env(safe-area-inset-bottom));width:58px;height:58px;background:#1565fa;border-radius:50%;color:white;box-shadow:0 6px 18px #1565fa45}
 #add svg {width:32px;height:32px}
 #auth {display:grid;place-items:center;min-height:94vh;min-height:94dvh;padding:18px}
@@ -104,3 +106,4 @@ dialog p {margin-top:14px}
 #log {font:12px/1.6 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface);padding:15px;border-radius:15px;min-height:128px;max-height:38vh;overflow:auto}
 @media(min-width:560px){dialog{--sheet-offset:10px;margin:auto;border-radius:24px;padding:22px 26px 26px}}
 @media(max-width:370px){.status>svg{display:none}.status{gap:9px;font-size:13px}.row{gap:10px;padding:13px 12px}.row small{font-size:12px}.stats strong{font-size:16px}}
+@media(max-width:370px){#add {bottom:calc(36px + env(safe-area-inset-bottom))}}

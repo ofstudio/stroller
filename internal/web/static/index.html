@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>Stroller</title>
-  <link rel="icon" href="/mark.svg">
+  <link rel="icon" href="/stroller.svg">
   <link rel="stylesheet" href="/app.css">
   <script defer src="/app.js"></script>
 </head>
@@ -23,7 +23,7 @@
   </svg>
   <section id="auth" hidden>
     <form id="loginForm">
-      <img src="/mark.svg" width="60" height="60" alt="">
+      <img src="/stroller.svg" width="60" height="60" alt="">
       <h1>Stroller</h1>
       <label>Логин<input name="login" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>
       <label>Пароль<input name="password" type="password" required autocomplete="current-password"></label>
@@ -40,7 +40,6 @@
       <button id="logout" aria-label="Выйти"><svg><use href="#icon-exit"/></svg></button>
     </header>
     <p id="diskNotice" class="warning" hidden></p>
-    <div class="title"><img src="/mark.svg" width="32" height="32" alt=""><h1>Stroller</h1></div>
     <section id="activeSection" hidden>
       <h2>Сейчас записывается</h2>
       <div id="activeList"></div>
@@ -50,10 +49,10 @@
       <div id="fileList" class="panel"></div>
       <div id="empty" hidden>
         <div class="emptyIcon"><svg><use href="#icon-movie"/></svg></div>
-        <h3>Здесь появятся записи</h3>
         <p>Нажмите «+», чтобы записать<br>первую трансляцию</p>
       </div>
     </section>
+    <footer><img src="/stroller.svg" width="16" height="16" alt="">Stroller — Stream Recorder</footer>
     <button id="add" aria-label="Новая запись"><svg><use href="#icon-plus"/></svg></button>
   </main>
   <main id="detail" hidden>

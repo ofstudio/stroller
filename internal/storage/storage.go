@@ -85,12 +85,20 @@ func (s *Store) Read(name string) (*os.File, error) {
 	if !ValidName(name) {
 		return nil, fs.ErrInvalid
 	}
+	// Root can resolve an internal symlink even with O_NOFOLLOW.
+	entry, err := s.root.Lstat(name + ".mp4")
+	if err != nil {
+		return nil, err
+	}
+	if !entry.Mode().IsRegular() {
+		return nil, fs.ErrNotExist
+	}
 	f, err := s.root.OpenFile(name+".mp4", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+	if err != nil || !os.SameFile(entry, info) || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
 		f.Close()
 		return nil, fs.ErrNotExist
 	}

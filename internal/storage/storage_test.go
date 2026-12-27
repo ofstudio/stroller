@@ -47,13 +47,16 @@ func TestStorage(t *testing.T) {
 	if err = os.Symlink(outside, filepath.Join(dir, "link.mp4")); err != nil {
 		t.Fatal(err)
 	}
+	if err = os.Symlink(name+".mp4", filepath.Join(dir, "internal.mp4")); err != nil {
+		t.Fatal(err)
+	}
 	if err = os.Link(outside, filepath.Join(dir, "hard.mp4")); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.Mkdir(filepath.Join(dir, "folder.mp4"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"link", "hard", "folder"} {
+	for _, bad := range []string{"link", "internal", "hard", "folder"} {
 		if _, err = s.Read(bad); err == nil {
 			t.Errorf("read %s", bad)
 		}

@@ -9,7 +9,7 @@ import (
 	"github.com/ofstudio/stroller/internal/testutil"
 )
 
-// TestLoad checks required settings, tool discovery and the optional cookie policy.
+// TestLoad checks required settings, tool discovery, disk reserve and cookie policy.
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
@@ -22,7 +22,7 @@ func TestLoad(t *testing.T) {
 	t.Setenv("LOGIN", "user")
 	t.Setenv("SITE_NAME", "  Дом  ")
 	t.Setenv("PASSWORD_HASH", testutil.PasswordHash)
-	for _, key := range []string{"RECORDINGS_DIR", "MIN_FREE_GB", "LOGIN", "PASSWORD_HASH"} {
+	for _, key := range []string{"RECORDINGS_DIR", "LOGIN", "PASSWORD_HASH"} {
 		// Isolate each missing variable from the other settings.
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, "")
@@ -31,8 +31,8 @@ func TestLoad(t *testing.T) {
 			}
 		})
 	}
-	for _, value := range []string{"NaN", "Inf", "-1", "unknown"} {
-		// Reject non-finite, negative and malformed limits.
+	for _, value := range []string{"NaN", "Inf", "-1", "unknown", "17179869184"} {
+		// Reject invalid limits before checking for media tools.
 		t.Run(value, func(t *testing.T) {
 			t.Setenv("MIN_FREE_GB", value)
 			if _, err := Load(); err == nil {
@@ -53,6 +53,18 @@ func TestLoad(t *testing.T) {
 		t.Fatalf("config: %+v %v", c, err)
 	}
 
+	if err := os.Unsetenv("MIN_FREE_GB"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := Load(); err != nil || cfg.MinFree != 0 {
+		t.Fatalf("unset MIN_FREE_GB: %d, %v", cfg.MinFree, err)
+	}
+	for _, value := range []string{"", "0"} {
+		t.Setenv("MIN_FREE_GB", value)
+		if cfg, err := Load(); err != nil || cfg.MinFree != 0 {
+			t.Fatalf("MIN_FREE_GB=%q: %d, %v", value, cfg.MinFree, err)
+		}
+	}
 	for _, name := range []string{"", "   "} {
 		t.Setenv("SITE_NAME", name)
 		if cfg, err := Load(); err != nil || cfg.SiteName != "" {

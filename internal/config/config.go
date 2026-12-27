@@ -2,6 +2,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -21,7 +22,7 @@ func Version() string { return version }
 type Config struct {
 	SiteName       string        // Optional name displayed in the dashboard status bar
 	Dir            string        // Directory for recorded video files
-	MinFree        uint64        // Minimum available disk space in bytes
+	MinFree        uint64        // Disk reserve in bytes, zero disables the limit
 	Account        *auth.Account // User account and active sessions
 	InsecureCookie bool          // Allow session cookies over HTTP
 }
@@ -29,12 +30,12 @@ type Config struct {
 // Load validates required settings and checks that all media tools are available.
 // Configuration errors identify the setting without revealing its value.
 func Load() (Config, error) {
-	for _, name := range []string{"RECORDINGS_DIR", "MIN_FREE_GB", "LOGIN", "PASSWORD_HASH"} {
+	for _, name := range []string{"RECORDINGS_DIR", "LOGIN", "PASSWORD_HASH"} {
 		if strings.TrimSpace(os.Getenv(name)) == "" {
 			return Config{}, fmt.Errorf("%s is required", name)
 		}
 	}
-	gb, err := strconv.ParseFloat(os.Getenv("MIN_FREE_GB"), 64)
+	gb, err := strconv.ParseFloat(cmp.Or(os.Getenv("MIN_FREE_GB"), "0"), 64)
 	if err != nil || !(gb >= 0 && gb < 1<<34) {
 		return Config{}, errors.New("invalid MIN_FREE_GB")
 	}

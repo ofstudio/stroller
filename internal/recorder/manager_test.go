@@ -121,6 +121,30 @@ func TestLifecycle(t *testing.T) {
 	})
 }
 
+// TestZeroReserve checks that zero disables the threshold but preserves disk error handling.
+func TestZeroReserve(t *testing.T) {
+	m, _ := newManager(t)
+	m.mu.Lock()
+	m.min = 0
+	// Report no free bytes without filling the test volume.
+	m.free = func() (uint64, error) { return 0, nil }
+	m.mu.Unlock()
+	if _, err := m.Start(Request{"test", source, nil}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := m.Status()
+	if err != nil || s.DiskError || s.MinFree != 0 || len(s.Active) != 1 || s.Active[0].State == "stopping" {
+		t.Fatal(s, err)
+	}
+	m.mu.Lock()
+	// Simulate a volume that can no longer be queried.
+	m.free = func() (uint64, error) { return 0, fs.ErrPermission }
+	m.mu.Unlock()
+	if _, err := m.Start(Request{"another", source, nil}); err != ErrSpace {
+		t.Fatal(err)
+	}
+}
+
 // TestDiskReserve checks that an insufficient or unknown reserve stops all jobs and blocks new ones.
 func TestDiskReserve(t *testing.T) {
 	// Drive the monitor through several disk conditions on a simulated clock.

@@ -1,6 +1,9 @@
-.PHONY: dev build test test-race test-integration
+.PHONY: dev tun build test test-race test-integration
 dev:
 	@set -ae; . ./.env.dev; set +a; go run ./cmd/stroller
+
+tun:
+	@set -a && . ./.env.dev && set +a && exec frpc -c frpc.toml
 
 build:
 	go build -trimpath -o stroller ./cmd/stroller

@@ -25,9 +25,10 @@ var assets embed.FS
 
 // api serves the single account and its recordings.
 type api struct {
-	account *auth.Account     // Login and session state shared by all requests
-	manager *recorder.Manager // Active jobs and access to saved recordings
-	secure  bool              // Require HTTPS for the session cookie
+	account  *auth.Account     // Login and session state shared by all requests
+	manager  *recorder.Manager // Active jobs and access to saved recordings
+	secure   bool              // Require HTTPS for the session cookie
+	siteName string            // Optional label for dashboard data and server errors
 }
 
 // timerRequest distinguishes an explicit null timer from a missing field.
@@ -54,7 +55,7 @@ type statusResponse struct {
 
 // Handler serves the embedded client and protects the recording API with session cookies.
 func Handler(account *auth.Account, m *recorder.Manager, secure bool, siteName string, log *slog.Logger) http.Handler {
-	a := api{account, m, secure}
+	a := api{account: account, manager: m, secure: secure, siteName: siteName}
 	files, _ := fs.Sub(assets, "static")
 	mux := http.NewServeMux()
 	mux.Handle("/", http.FileServerFS(files))
@@ -73,57 +74,57 @@ func Handler(account *auth.Account, m *recorder.Manager, secure bool, siteName s
 	// Return a consistent snapshot of disk usage, jobs and files.
 	private.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		s, err := m.Status()
-		reply(w, statusResponse{Status: s, SiteName: siteName}, err)
+		a.reply(w, statusResponse{Status: s, SiteName: a.siteName}, err)
 	})
 	// Return private stream URLs only when the recording form requests them.
 	private.HandleFunc("GET /api/recent", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, m.Recent(), nil)
+		a.reply(w, m.Recent(), nil)
 	})
 	// Reserve the name before reporting a successful start.
 	private.HandleFunc("POST /api/recordings", func(w http.ResponseWriter, r *http.Request) {
 		var req recorder.Request
-		if !decode(w, r, &req) {
+		if !a.decode(w, r, &req) {
 			return
 		}
 		recording, err := m.Start(req)
-		reply(w, recording, err)
+		a.reply(w, recording, err)
 	})
 	// Include the source URL and log only in the detail response.
 	private.HandleFunc("GET /api/recordings/{id}", func(w http.ResponseWriter, r *http.Request) {
 		rec, err := m.Detail(r.PathValue("id"))
-		reply(w, rec, err)
+		a.reply(w, rec, err)
 	})
 	// Request a stop without waiting for MP4 finalization.
 	private.HandleFunc("POST /api/recordings/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, nil, m.Stop(r.PathValue("id")))
+		a.reply(w, nil, m.Stop(r.PathValue("id")))
 	})
 	// Only explicit null can remove an existing deadline.
 	private.HandleFunc("PUT /api/recordings/{id}/timer", func(w http.ResponseWriter, r *http.Request) {
 		var req timerRequest
-		if !decode(w, r, &req) {
+		if !a.decode(w, r, &req) {
 			return
 		}
 		var duration *int
 		if json.Unmarshal(req.Minutes, &duration) != nil {
-			reply(w, nil, fs.ErrInvalid)
+			a.reply(w, nil, fs.ErrInvalid)
 			return
 		}
-		reply(w, nil, m.Timer(r.PathValue("id"), duration))
+		a.reply(w, nil, m.Timer(r.PathValue("id"), duration))
 	})
 	private.HandleFunc("GET /api/files/{name}", a.download)
 	// Reject deletion while the file is still being written.
 	private.HandleFunc("DELETE /api/files/{name}", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, nil, m.Delete(r.PathValue("name")))
+		a.reply(w, nil, m.Delete(r.PathValue("name")))
 	})
 	// Refresh the session and cookie together on authenticated requests.
 	mux.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie("stroller")
 		if err != nil {
-			reply(w, nil, errNoSession)
+			a.reply(w, nil, errNoSession)
 			return
 		}
 		if !account.Refresh(c.Value) {
-			reply(w, nil, errExpiredSession)
+			a.reply(w, nil, errExpiredSession)
 			return
 		}
 		a.cookie(w, c.Value, int(auth.Lifetime.Seconds()))
@@ -148,14 +149,14 @@ func (a api) cookie(w http.ResponseWriter, token string, age int) {
 // login creates a session cookie after checking the submitted credentials.
 func (a api) login(w http.ResponseWriter, r *http.Request) {
 	var req loginRequest
-	if !decode(w, r, &req) {
+	if !a.decode(w, r, &req) {
 		return
 	}
 	token, err := a.account.Login(req.Login, req.Password)
 	if err == nil {
 		a.cookie(w, token, int(auth.Lifetime.Seconds()))
 	}
-	reply(w, nil, err)
+	a.reply(w, nil, err)
 }
 
 // logout revokes the current session and expires its cookie.
@@ -164,7 +165,7 @@ func (a api) logout(w http.ResponseWriter, r *http.Request) {
 	a.account.Logout(c.Value)
 	w.Header().Del("Set-Cookie")
 	a.cookie(w, "", -1)
-	reply(w, nil, nil)
+	a.reply(w, nil, nil)
 }
 
 // download serves an inactive MP4 attachment with HTTP range support.
@@ -172,7 +173,7 @@ func (a api) download(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	f, info, err := a.manager.Download(name)
 	if err != nil {
-		reply(w, nil, err)
+		a.reply(w, nil, err)
 		return
 	}
 	defer f.Close()
@@ -184,18 +185,18 @@ func (a api) download(w http.ResponseWriter, r *http.Request) {
 }
 
 // decode reads one bounded JSON value and rejects unknown fields and trailing input.
-func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+func (a api) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 	d.DisallowUnknownFields()
 	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
-		reply(w, nil, fs.ErrInvalid)
+		a.reply(w, nil, fs.ErrInvalid)
 		return false
 	}
 	return true
 }
 
 // reply maps domain errors to client messages without exposing internal error details.
-func reply(w http.ResponseWriter, data any, err error) {
+func (a api) reply(w http.ResponseWriter, data any, err error) {
 	if result, ok := w.(*responseLog); ok {
 		result.observe(data, err)
 	}
@@ -219,6 +220,11 @@ func reply(w http.ResponseWriter, data any, err error) {
 			code, msg = 507, "Недостаточно места или диск недоступен"
 		case errors.Is(err, recorder.ErrActive):
 			code, msg = 409, "Запись ещё не завершена"
+		default:
+			// A failed first status request cannot supply the normal dashboard label.
+			if a.siteName != "" {
+				msg += " " + a.siteName
+			}
 		}
 		data = map[string]string{"error": msg}
 		w.WriteHeader(code)

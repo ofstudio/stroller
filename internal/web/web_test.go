@@ -199,18 +199,37 @@ func TestAPI(t *testing.T) {
 	}
 }
 
+// TestServerErrorLabel checks the first failed dashboard response before the client knows the site.
+func TestServerErrorLabel(t *testing.T) {
+	for name, want := range map[string]string{"": "Ошибка сервера", "Дом": "Ошибка сервера Дом"} {
+		a := api{siteName: name}
+		w := httptest.NewRecorder()
+		a.reply(w, statusResponse{SiteName: name}, fs.ErrPermission)
+		var data map[string]string
+		if w.Code != 500 || json.Unmarshal(w.Body.Bytes(), &data) != nil || data["error"] != want {
+			t.Fatalf("unexpected server error for %q: %d %s", name, w.Code, w.Body)
+		}
+		w = httptest.NewRecorder()
+		a.reply(w, nil, errNoSession)
+		if w.Code != 401 || json.Unmarshal(w.Body.Bytes(), &data) != nil || data["error"] != "Войдите в приложение" {
+			t.Fatalf("unexpected session error: %d %s", w.Code, w.Body)
+		}
+	}
+}
+
 // TestRequestLog checks that even DEBUG events use safe fields and each request has one outcome.
 func TestRequestLog(t *testing.T) {
 	var events bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&events, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	mux := http.NewServeMux()
+	a := api{}
 	// The detail response contains data that must never appear in the server log.
 	mux.HandleFunc("GET /api/recordings/{id}", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, recorder.Recording{ID: "abc", URL: "https://private.invalid", Log: "private diagnostic"}, nil)
+		a.reply(w, recorder.Recording{ID: "abc", URL: "https://private.invalid", Log: "private diagnostic"}, nil)
 	})
 	// A filesystem failure should retain the cause without echoing its path.
 	mux.HandleFunc("GET /api/files/{name}", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, nil, &fs.PathError{Op: "open", Path: "/private/" + r.PathValue("name"), Err: fs.ErrPermission})
+		a.reply(w, nil, &fs.PathError{Op: "open", Path: "/private/" + r.PathValue("name"), Err: fs.ErrPermission})
 	})
 	h := logRequest(log, mux)
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/recordings/abc?private", nil))

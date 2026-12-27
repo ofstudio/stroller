@@ -119,6 +119,51 @@ test('resume status polling after login and a 503', async () => {
   assert.deepEqual(requests.slice(1), ['POST /api/login', 'GET /api/status', 'GET /api/status']);
 });
 
+// Status failures must leave session revocation available even if polling recovers during logout.
+test('sign out from a site-labelled connection warning', async () => {
+  const {get, replies, poll, requests} = await page();
+  const siteName = 'Дом';
+  replies.push(new Response(null, {status: 204}), Response.json({...status, siteName}));
+  await get('loginForm').onsubmit(event);
+  for (const response of [new Response('Bad Gateway', {status: 502}), new Response('Bad Gateway', {status: 502}),
+    Response.json({error: 'Ошибка сервера Дом'}, {status: 500})]) {
+    replies.push(response);
+    poll();
+    await settle();
+  }
+  assert.equal(get('connection').hidden, false);
+  assert.equal(get('connectionMessage').textContent, 'Ошибка сервера Дом');
+  const delayed = Promise.withResolvers();
+  replies.push(delayed.promise, Response.json({...status, siteName}));
+  const logout = get('connectionLogout').onclick(event);
+  assert.equal(requests.at(-1), 'POST /api/logout');
+  poll();
+  await settle();
+  assert.equal(get('connection').hidden, true);
+  assert.equal(get('logout').disabled, true);
+  delayed.resolve(new Response(null, {status: 204}));
+  await logout;
+  assert.equal(get('auth').hidden, false);
+  assert.equal(get('connectionMessage').textContent, '');
+  assert.equal(get('siteName').textContent, '');
+});
+
+// The proxy fallback uses only the most recent authenticated status.
+test('label proxy errors only for named sites', async () => {
+  for (const siteName of ['', 'Дом']) {
+    const {get, replies, poll} = await page();
+    replies.push(new Response(null, {status: 204}), Response.json({...status, siteName}));
+    await get('loginForm').onsubmit(event);
+    for (let i = 0; i < 2; i++) {
+      replies.push(new Response('Bad Gateway', {status: 502}));
+      poll();
+      await settle();
+      assert.equal(get('connection').hidden, i === 0);
+    }
+    assert.equal(get('connectionMessage').textContent, siteName ? 'Ошибка сервера Дом' : 'Ошибка сервера');
+  }
+});
+
 // A rejected login stays on the form, but a rejected logout clears private data.
 test('differentiate login and logout failures', async () => {
   const {get, replies, poll, requests} = await page();

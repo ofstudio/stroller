@@ -37,6 +37,8 @@ small {display:block;color:var(--muted);font-size:12px}
 main>header,#connection {position:fixed;inset:0 0 auto;height:var(--bar-total);padding-top:env(safe-area-inset-top);z-index:2;background:var(--brand)}
 body:has(#connection:not([hidden])) main>header {visibility:hidden}
 #connection {background:#d12a37;color:white;text-align:center;font-size:14px;z-index:5}
+.warningBar {display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;height:var(--bar)}
+#connectionMessage {grid-column:2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .status,.navigation {display:flex;align-items:center;height:var(--bar)}
 .navigation {max-width:680px;margin-inline:auto;padding-left:max(var(--pad),env(safe-area-inset-left))}
 .back {margin:0 0 0 -6px;color:white;gap:2px}

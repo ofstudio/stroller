@@ -102,7 +102,7 @@ function signedOut(message = '') {
   $('timerForm').reset();
   $('confirm').onclick = $('delete').onclick = null;
   $('toast').hidden = true;
-  for (const id of ['source', 'log', 'recName', 'toast', 'sheetTitle', 'question', 'siteName', 'used', 'free', 'limit',
+  for (const id of ['source', 'log', 'recName', 'toast', 'sheetTitle', 'question', 'siteName', 'connectionMessage', 'used', 'free', 'limit',
                     'elapsed', 'size', 'remaining', 'currentTimer', 'preview', 'count']) text(id, '');
   history.replaceState(null, '', '/');
   screen('auth');
@@ -125,7 +125,9 @@ async function request(path, method = 'GET', body) {
   }
   if (generation !== session) throw new DOMException('', 'AbortError');
   if (!res.ok) {
-    const error = new Error(data?.error || 'Ошибка сервера');
+    // Proxies and HEAD responses may omit the server's own error message.
+    const site = $('siteName').textContent;
+    const error = new Error(data?.error || (site ? 'Ошибка сервера ' + site : 'Ошибка сервера'));
     error.status = res.status;
     error.login = path === '/api/login';
     throw error;
@@ -156,8 +158,6 @@ function row(item, active) {
 
 // renderHome updates disk usage and job status while preserving unchanged file rows.
 function renderHome(s) {
-  text('siteName', s.siteName || '');
-  $('siteName').hidden = !s.siteName;
   text('used', size(s.used));
   text('free', s.diskError ? '—' : size(s.free));
   text('limit', size(s.minFree));
@@ -216,6 +216,9 @@ async function refresh(background = false) {
     const s = await request('/api/status');
     if (token !== sequence) return;
     authState = 'active';
+    // Remember the site even when opening a recording directly.
+    text('siteName', s.siteName || '');
+    $('siteName').hidden = !s.siteName;
     offset = Date.parse(s.now) - Date.now();
     // Include new events and any final event for the recording currently on screen.
     const updates = s.events.filter(e => (events && !events.has(e.id)) || (e.id === id && !s.active.some(r => r.id === id)));
@@ -250,7 +253,7 @@ async function refresh(background = false) {
     // Ignore a single missed poll during navigation or download handoff.
     if (background && (!e.status || e.status >= 500)) {
       if (++failures >= 2) {
-        text('connection', e.message);
+        text('connectionMessage', e.message);
         $('connection').hidden = false;
       }
     } else toast(e.message);
@@ -356,11 +359,11 @@ login.onsubmit = action(login.querySelector('button'), async () => {
   screen('loading');
   await refresh();
 });
-// Revoke the server session before clearing the current view.
-$('logout').onclick = action($('logout'), async () => {
+// Share the pending logout across both bars if polling recovers mid-request.
+$('logout').onclick = $('connectionLogout').onclick = action($('logout'), async () => {
   await request('/api/logout', 'POST');
   signedOut();
-});
+}, $('connectionLogout'));
 // Dismiss the sheet without blocking native downloads.
 $('dismiss').onclick = $('cancel').onclick = () => sheet.close();
 // Leave the link intact until the browser has started the native navigation.

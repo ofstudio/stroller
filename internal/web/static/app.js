@@ -69,11 +69,13 @@ function toast(message) {
   timeout = setTimeout(() => { $('toast').hidden = true; }, 5500);
 }
 
-// screen makes exactly one of the three main views visible.
+// screen shows one view, including the initial dashboard loading state.
 function screen(id) {
-  for (const page of ['home', 'auth', 'detail']) $(page).hidden = page !== id;
+  for (const page of ['home', 'auth', 'detail', 'loading']) $(page).hidden = page !== id;
 }
 
+// An unknown initial session still needs polling if the first status request fails.
+let authenticated;
 let session = 0, failures = 0, panelVersion = 0;
 
 // connected clears only the network warning, preserving action notifications.
@@ -84,6 +86,8 @@ function connected() {
 
 // signedOut discards private recording details and invalidates outstanding refreshes.
 function signedOut() {
+  authenticated = false;
+  panelVersion++;
   session++;
   sequence++;
   connected();
@@ -93,7 +97,11 @@ function signedOut() {
   $('fileList').replaceChildren();
   $('activeList').replaceChildren();
   $('newForm').reset();
-  for (const id of ['source', 'log', 'recName', 'toast']) text(id, '');
+  $('timerForm').reset();
+  $('confirm').onclick = $('delete').onclick = null;
+  $('toast').hidden = true;
+  for (const id of ['source', 'log', 'recName', 'toast', 'sheetTitle', 'question', 'siteName', 'used', 'free', 'limit',
+                    'elapsed', 'size', 'remaining', 'currentTimer', 'preview', 'count']) text(id, '');
   history.replaceState(null, '', '/');
   screen('auth');
 }
@@ -116,6 +124,7 @@ async function request(path, method = 'GET', body) {
   if (!res.ok) {
     const error = new Error(data?.error || 'Ошибка сервера');
     error.status = res.status;
+    error.login = path === '/api/login';
     throw error;
   }
   return data;
@@ -201,6 +210,7 @@ async function refresh(background = false) {
   try {
     const s = await request('/api/status');
     if (token !== sequence) return;
+    authenticated = true;
     offset = Date.parse(s.now) - Date.now();
     // Include new events and any final event for the recording currently on screen.
     const updates = s.events.filter(e => (events && !events.has(e.id)) || (e.id === id && !s.active.some(r => r.id === id)));
@@ -264,21 +274,27 @@ function show(panel, title) {
 }
 
 // action wraps an asynchronous form action with duplicate submission and error handling.
-function action(button, fn) {
+function action(button, fn, ...related) {
+  const controls = [button, ...related];
   // Prevent a second submission until the pending request settles.
   return async event => {
     event.preventDefault();
     if (button.disabled) return;
-    button.disabled = true;
-    const container = sheet.open ? sheet : $('loginForm');
+    for (const control of controls) control.disabled = true;
+    const version = panelVersion;
+    const inSheet = sheet.open;
+    const container = inSheet ? sheet : $('loginForm');
     container.querySelector('.error').textContent = '';
     try { await fn(); }
     catch (e) {
       if (e.name === 'AbortError') return;
-      if (e.status === 401 && container !== $('loginForm')) return signedOut();
-      if (sheet.open || !$('auth').hidden) container.querySelector('.error').textContent = e.message;
+      if (e.status === 401 && !e.login) return signedOut();
+      if (inSheet && (!sheet.open || version !== panelVersion)) return;
+      if (inSheet || e.login || !$('auth').hidden) container.querySelector('.error').textContent = e.message;
       else toast(e.message);
-    } finally { button.disabled = false; }
+    } finally {
+      for (const control of controls) control.disabled = false;
+    }
   };
 }
 
@@ -326,7 +342,9 @@ const login = $('loginForm');
 login.onsubmit = action(login.querySelector('button'), async () => {
   await request('/api/login', 'POST', Object.fromEntries(new FormData(login)));
   session++;
+  authenticated = true;
   login.reset();
+  screen('loading');
   await refresh();
 });
 // Revoke the server session before clearing the current view.
@@ -360,7 +378,9 @@ form.onsubmit = action(form.querySelector('button'), async () => {
   data.minutes = data.minutes ? Number(data.minutes) : null;
   if (!/^https?:\/\//i.test(data.url)) throw new Error('Укажите ссылку HTTP или HTTPS');
   if (!data.name || /[\\/]|^\.|\.mp4$/i.test(data.name)) throw new Error('Введите имя без пути и расширения .mp4');
+  const version = panelVersion;
   const recording = await request('/api/recordings', 'POST', data);
+  if (!sheet.open || version !== panelVersion) return;
   form.reset();
   sheet.close();
   openRecording(recording.id);
@@ -385,14 +405,18 @@ timer.oninput = preview;
 
 // saveTimer sets the remaining minutes or removes the deadline when passed null.
 async function saveTimer(minutes) {
+  const version = panelVersion;
   await request(recPath(current.id) + '/timer', 'PUT', {minutes});
+  if (!sheet.open || version !== panelVersion) return;
   sheet.close();
   await refresh();
 }
-// Apply the interval relative to the moment the user submits it.
-timer.onsubmit = action(timer.querySelector('button'), () => saveTimer(timer.elements.minutes.valueAsNumber));
+const applyTimer = timer.querySelector('button');
+const clearTimer = $('clearTimer');
+// Both actions share a single pending request until the server confirms the deadline.
+timer.onsubmit = action(applyTimer, () => saveTimer(timer.elements.minutes.valueAsNumber), clearTimer);
 // Send explicit null to remove the deadline.
-$('clearTimer').onclick = action($('clearTimer'), () => saveTimer(null));
+clearTimer.onclick = action(clearTimer, () => saveTimer(null), applyTimer);
 // Capture the intended recording before requesting confirmation.
 $('stop').onclick = () => {
   const r = current;
@@ -407,7 +431,7 @@ $('stop').onclick = () => {
 window.onpopstate = () => { sheet.close(); refresh(); };
 
 // poll skips hidden tabs, inactive sessions and overlapping refresh requests.
-function poll() { if (!pending && !$('confirm').disabled && !document.hidden && $('auth').hidden) refresh(true); }
+function poll() { if (!pending && !$('confirm').disabled && !document.hidden && authenticated !== false) refresh(true); }
 document.addEventListener('visibilitychange', poll);
 setInterval(poll, 5000);
 refresh();

@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import {setImmediate as settle} from 'node:timers/promises';
+import {runInNewContext} from 'node:vm';
+
+const script = readFileSync(new URL('./static/app.js', import.meta.url), 'utf8');
+const status = {now: new Date().toISOString(), active: [], files: [], events: [], free: 1, used: 0, minFree: 0};
+const event = {preventDefault: noop};
+
+// noop replaces browser effects unrelated to the tested action.
+function noop() {}
+
+// page runs the embedded client with isolated controls and a manually driven poll.
+async function page() {
+  const elements = new Map();
+  const requests = [];
+  const replies = [new Response(null, {status: 401})];
+  let poll;
+  // Cache controls by ID so the test and client share the same state.
+  function get(id) {
+    if (!elements.has(id)) elements.set(id, {
+      hidden: true, open: false, classList: {toggle: noop}, fields: {},
+      elements: {minutes: {valueAsNumber: 5}}, focus: noop, removeAttribute: noop,
+      // Simulate valid input for timer preview.
+      checkValidity() { return true; },
+      // Represent the first button and inline error separately on each form.
+      querySelector(selector) { return get(id + selector); },
+      // Track modal changes independently of the visible panel.
+      showModal() { this.open = true; },
+      // Simulate native dismissal.
+      close() { this.open = false; },
+      // Preserve list state for logout assertions.
+      replaceChildren(...items) { this.items = items; },
+      // A stale reset would discard the next form's values.
+      reset() { this.fields = {}; }
+    });
+    return elements.get(id);
+  }
+  const context = {
+    document: {getElementById: get, addEventListener: noop}, window: {}, location: {hash: ''},
+    history: {replaceState: noop, pushState: noop}, AbortSignal, DOMException,
+    clearTimeout: noop, setTimeout: noop,
+    // Use form values without requiring a browser DOM implementation.
+    FormData: function FormData(form) { return Object.entries(form.fields); },
+    // Capture the scheduled callback without sleeping five seconds.
+    setInterval(fn) { poll = fn; },
+    // Queue responses explicitly, including delayed requests.
+    fetch(path, options) {
+      requests.push(options.method + ' ' + path);
+      return replies.shift();
+    }
+  };
+  runInNewContext(script, context);
+  await settle();
+  return {get, replies, requests, poll, context};
+}
+
+// A temporary dashboard failure must not require another login.
+test('resume status polling after login and a 503', async () => {
+  const {get, replies, requests, poll} = await page();
+  replies.push(new Response(null, {status: 204}), Response.json({}, {status: 503}), Response.json(status));
+  await get('loginForm').onsubmit(event);
+  assert.equal(get('loading').hidden, false);
+  poll();
+  await settle();
+  assert.equal(get('home').hidden, false);
+  assert.deepEqual(requests.slice(1), ['POST /api/login', 'GET /api/status', 'GET /api/status']);
+});
+
+// A rejected login stays on the form, but a rejected logout clears private data.
+test('differentiate login and logout failures', async () => {
+  const {get, replies, poll, requests} = await page();
+  replies.push(Response.json({error: 'bad login'}, {status: 401}));
+  await get('loginForm').onsubmit(event);
+  assert.equal(get('loginForm.error').textContent, 'bad login');
+  replies.push(new Response(null, {status: 204}), Response.json(status), Response.json({}, {status: 401}));
+  await get('loginForm').onsubmit(event);
+  get('fileList').replaceChildren('private');
+  await get('logout').onclick(event);
+  assert.equal(get('auth').hidden, false);
+  assert.equal(get('home').hidden, true);
+  assert.equal(get('fileList').items.length, 0);
+  poll();
+  assert.equal(requests.at(-1), 'POST /api/logout');
+});
+
+// Neither success nor failure may overwrite the next recording form.
+test('ignore late recording responses', async () => {
+  for (const code of [200, 409]) {
+    const {get, replies, requests} = await page();
+    get('add').onclick();
+    const form = get('newForm');
+    form.fields = {url: 'https://example.invalid/', name: 'first'};
+    const pending = Promise.withResolvers();
+    replies.push(pending.promise);
+    const submit = form.onsubmit(event);
+    get('dismiss').onclick();
+    get('add').onclick();
+    form.fields.name = 'second';
+    pending.resolve(Response.json({id: 'ABC', error: 'conflict'}, {status: code}));
+    await submit;
+    assert.equal(requests.at(-1), 'POST /api/recordings');
+    assert.equal(form.fields.name, 'second');
+    assert.equal(get('sheet').open, true);
+    assert.equal(get('sheet.error').textContent, '');
+  }
+});
+
+// Both timer actions must lock together, including while another panel is opened.
+test('serialize timer requests and keep the new panel open', async () => {
+  for (const clearFirst of [true, false]) {
+    const {get, replies, requests, context} = await page();
+    runInNewContext("current = {id: 'ABC', deadline: null}", context);
+    get('timer').onclick();
+    const pending = Promise.withResolvers();
+    replies.push(pending.promise);
+    const apply = get('timerForm').onsubmit;
+    const clear = get('clearTimer').onclick;
+    const first = (clearFirst ? clear : apply)(event);
+    assert.ok(get('timerFormbutton').disabled && get('clearTimer').disabled);
+    await (clearFirst ? apply : clear)(event);
+    get('dismiss').onclick();
+    get('add').onclick();
+    pending.resolve(new Response(null, {status: 204}));
+    await first;
+    assert.deepEqual(requests.slice(1), ['PUT /api/recordings/ABC/timer']);
+    assert.equal(get('sheet').open, true);
+    assert.ok(!get('timerFormbutton').disabled && !get('clearTimer').disabled);
+  }
+});

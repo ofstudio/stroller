@@ -50,6 +50,8 @@ Set `PASSWORD_HASH` and `INSECURE_COOKIE=true` in `.env.dev` for local HTTP. Run
 
 For a development tunnel, set `FRP_SERVER` and `FRP_TOKEN` in `.env.dev` and run `make tun` with `frpc` installed.
 
+Use `make test-web` for browser logic tests with Node.js 22 or later.
+
 Use `make build` to build the binary, `make test` for unit tests, `make test-race` for race detection and `make test-integration` for a local HLS recording test.
 
 ## License

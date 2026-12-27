@@ -1,4 +1,4 @@
-.PHONY: dev tun build test test-race test-integration
+.PHONY: dev tun build test test-race test-integration test-web
 dev:
 	@set -ae; . ./.env.dev; set +a; go run ./cmd/stroller
 
@@ -16,3 +16,6 @@ test-race:
 
 test-integration:
 	go test -tags integration -count=1 -run '^TestHLS$$' ./internal/recorder
+
+test-web:
+	node --test internal/web/app.test.mjs

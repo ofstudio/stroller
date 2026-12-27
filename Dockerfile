@@ -16,7 +16,8 @@ FROM alpine:3.24
 RUN apk add --no-cache ca-certificates streamlink ffmpeg && \
     addgroup -g 10001 stroller && adduser -D -H -u 10001 -G stroller stroller && \
     mkdir /data && chown stroller:stroller /data
-COPY --from=builder /build/stroller /usr/local/bin/stroller
+COPY --from=builder /build/stroller /stroller
+ENV RECORDINGS_DIR=/data
 USER stroller
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/stroller"]
+ENTRYPOINT ["/stroller"]

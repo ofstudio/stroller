@@ -1,29 +1,24 @@
 services:
   stroller:
-    image: ghcr.io/ofstudio/stroller:latest
+    # Current version can be found at:
+    # https://github.com/ofstudio/stroller/pkgs/container/stroller
+    image: ghcr.io/ofstudio/stroller:${VERSION}
     restart: unless-stopped
     stop_grace_period: 20s
     environment:
-      RECORDINGS_DIR: /data
-      SITE_NAME: "${SITE_NAME:-}"
-      MIN_FREE_GB: ${MIN_FREE_GB:?Set MIN_FREE_GB}
-      LOGIN: ${LOGIN:?Set LOGIN}
-      PASSWORD_HASH: ${PASSWORD_HASH:?Set PASSWORD_HASH}
+      SITE_NAME: "${SITE_NAME}"
+      MIN_FREE_GB: "${MIN_FREE_GB}"
+      LOGIN: ${LOGIN}
+      PASSWORD_HASH: ${PASSWORD_HASH}
     volumes:
-      - type: bind
-        source: ${RECORDINGS_DIR:?Set RECORDINGS_DIR}
-        target: /data
-        bind:
-          create_host_path: false
+      - ${RECORDINGS_DIR}:/data
     networks:
       - web
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=web"
-      - "traefik.http.routers.stroller.rule=Host(`${DOMAIN:?Set DOMAIN}`)"
+      - "traefik.http.routers.stroller.rule=Host(`${DOMAIN}`)"
       - "traefik.http.routers.stroller.entrypoints=websecure"
-      - "traefik.http.routers.stroller.tls.certresolver=letsencrypt"
-      - "traefik.http.services.stroller.loadbalancer.server.port=8080"
 
 networks:
   web:

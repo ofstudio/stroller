@@ -267,7 +267,7 @@ func (m *Manager) finish(j *job, err error) {
 			j.log.Info("[storage] removed empty file")
 		}
 	}
-	// Only source cancellation is expected. Independent finalization failures take priority.
+	// Ignore expected cancellation of the media processes, preserving independent finalization failures.
 	if j.stopReason != "" && err == context.Canceled {
 		err = nil
 	}

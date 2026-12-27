@@ -51,6 +51,11 @@ func TestRecord(t *testing.T) {
 	if err := (&sourceNetwork{}).record(ctx, source, io.Discard, io.Discard, slog.Default()); !errors.Is(err, errMux) {
 		t.Fatal(err)
 	}
+	// A SIGKILL unrelated to group shutdown must still report a muxer failure.
+	installTool(t, dir, "ffmpeg", "kill -KILL $$")
+	if err := (&sourceNetwork{}).record(ctx, source, io.Discard, io.Discard, slog.Default()); !errors.Is(err, errMux) {
+		t.Fatal(err)
+	}
 	installTool(t, dir, "streamlink", "exit 1")
 	if err := (&sourceNetwork{}).record(ctx, source, io.Discard, io.Discard, slog.Default()); err == nil || errors.Is(err, errMux) {
 		t.Fatal(err)
@@ -91,16 +96,23 @@ func TestWatcherEOF(t *testing.T) {
 
 // TestSourceShutdown checks graceful SIGINT cleanup and the five-second fallback.
 func TestSourceShutdown(t *testing.T) {
-	for _, mode := range []string{"graceful", "forced"} {
-		// The source emits no media, so only the Streamlink process needs a stub.
+	for _, mode := range []string{"graceful", "forced", "forced-mux"} {
+		// Exercise group shutdown both before and after the muxer starts.
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 			trap := "trap 'echo cleaned >&2; exit 130' INT"
-			if mode == "forced" {
+			if mode != "graceful" {
 				trap = "trap '' INT"
 			}
-			installTool(t, dir, "streamlink", trap+"\necho ready >&2\nwhile :; do sleep 0.1; done")
+			start := "echo ready >&2"
+			if mode == "forced-mux" {
+				// Fill the probe buffer and keep the pipe open until the group is killed.
+				start = "dd if=/dev/zero bs=1024 count=256 2>/dev/null"
+				installTool(t, dir, "ffprobe", "cat >/dev/null")
+				installTool(t, dir, "ffmpeg", "echo ready >&2; exec cat")
+			}
+			installTool(t, dir, "streamlink", trap+"\n"+start+"\nwhile :; do sleep 0.1; done")
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var logs logBuffer
@@ -120,13 +132,13 @@ func TestSourceShutdown(t *testing.T) {
 			cancel()
 			select {
 			case err := <-done:
-				if !errors.Is(err, context.Canceled) {
+				if err != context.Canceled {
 					t.Fatal(err)
 				}
 			case <-time.After(8 * time.Second):
 				t.Fatal("source not stopped")
 			}
-			if strings.Contains(logs.String(), "cleaned") != (mode == "graceful") || strings.Contains(events.String(), "forcing") != (mode == "forced") {
+			if strings.Contains(logs.String(), "cleaned") != (mode == "graceful") || strings.Contains(events.String(), "forcing") != (mode != "graceful") {
 				t.Fatal(logs.String(), events.String())
 			}
 		})

@@ -112,6 +112,12 @@ func (n *sourceNetwork) record(ctx context.Context, url string, dst, logs io.Wri
 	count, _ := io.ReadFull(input, head)
 	if count > 0 {
 		if err := group.mux(input, head[:count], dst); err != nil {
+			// Snapshot before cancelling the source. Its cleanup may trigger a later group kill.
+			var exit *exec.ExitError
+			if ctx.Err() != nil && forced.Load() && errors.Is(err, errMux) &&
+				errors.As(err, &exit) && exit.Sys().(syscall.WaitStatus).Signal() == syscall.SIGKILL {
+				err = ctx.Err()
+			}
 			cancel()
 			_ = stream.Wait()
 			return err

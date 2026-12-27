@@ -1,0 +1,395 @@
+// Package recorder coordinates concurrent recordings and the disk reserve.
+package recorder
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/url"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/ofstudio/stroller/internal/storage"
+)
+
+var (
+	ErrSpace   = errors.New("insufficient free space")
+	ErrActive  = errors.New("recording in progress")
+	ErrStopped = errors.New("recorder stopped")
+)
+
+// Request describes a stream to record and its optional time limit.
+type Request struct {
+	Name    string `json:"name"`    // Destination name without the .mp4 extension
+	URL     string `json:"url"`     // HTTP or HTTPS source passed to Streamlink
+	Minutes *int   `json:"minutes"` // Initial duration in minutes, nil for unlimited recording
+}
+
+// Recording is a point-in-time view of an active recording.
+type Recording struct {
+	ID       string     `json:"id"`            // Unique ID for this recording attempt
+	Name     string     `json:"name"`          // Destination name without the .mp4 extension
+	URL      string     `json:"url,omitempty"` // Original source, omitted from the dashboard
+	Started  time.Time  `json:"started"`       // UTC time when the request was accepted
+	Deadline *time.Time `json:"deadline"`      // Scheduled stop in UTC, nil if unlimited
+	Size     int64      `json:"size"`          // Bytes written to the recording file
+	State    string     `json:"state"`         // Current phase (starting, recording or stopping)
+	Log      string     `json:"log,omitempty"` // Recent diagnostics for the detail view
+}
+
+// Event tells connected clients why a recording stopped.
+type Event struct {
+	ID     string `json:"id"`     // Recording ID used to deduplicate notifications
+	Name   string `json:"name"`   // Recording name shown in the notification
+	Reason string `json:"reason"` // Termination code translated by the client
+}
+
+// Status combines the current disk usage, recording lists and recent events.
+type Status struct {
+	Now       time.Time      `json:"now"`       // Server time in UTC for client timer calculations
+	Free      uint64         `json:"free"`      // Bytes available to the server on the recording volume
+	MinFree   uint64         `json:"minFree"`   // Free space reserved in bytes
+	DiskError bool           `json:"diskError"` // Indicates that free space could not be measured
+	Used      int64          `json:"used"`      // Total bytes in active and completed recordings
+	Active    []Recording    `json:"active"`    // Running jobs ordered by start time, newest first
+	Files     []storage.File `json:"files"`     // Recordings available for download or deletion
+	Events    []Event        `json:"events"`    // Recent completions in chronological order
+}
+
+// job owns the file and cancellation state until all recording processes exit.
+type job struct {
+	Recording                    // Metadata shared with the client
+	file      *os.File           // Open destination owned by the manager
+	info      fs.FileInfo        // Original file identity for safe comparisons
+	cancel    context.CancelFunc // Stops the source and initiates MP4 finalization
+	logs      logBuffer          // Bounded diagnostics from all media processes
+	timer     *time.Timer        // Stop timer, nil when the recording is unlimited
+	reason    string             // First stop reason, empty while running
+}
+
+// Manager coordinates active recordings and monitors available disk space.
+// Safe for concurrent use.
+type Manager struct {
+	mu     sync.Mutex      // Protects job state, completion events and file transitions
+	store  *storage.Store  // Recording directory owned by the application
+	min    uint64          // Minimum available disk space in bytes
+	jobs   map[string]*job // Active recordings by ID
+	events []Event         // Last 20 completion notifications
+	done   chan struct{}   // Closed on shutdown to reject starts and stop monitoring
+	wg     sync.WaitGroup  // Tracks the disk monitor and all running jobs
+
+	free func() (uint64, error)                                    // Reads free space in bytes from the recording volume
+	run  func(context.Context, string, io.Writer, io.Writer) error // Writes MP4 data and diagnostics to separate destinations
+}
+
+// New starts a disk monitor for the supplied store. The caller must call Close before closing the store.
+func New(store *storage.Store, minFree uint64) *Manager {
+	m := &Manager{
+		store: store,
+		min:   minFree,
+		jobs:  make(map[string]*job),
+		done:  make(chan struct{}),
+		free:  store.Free,
+		run:   record,
+	}
+	// Enforce the reserve even when no browser is polling the dashboard.
+	m.wg.Go(func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-m.done:
+				return
+			case <-ticker.C:
+				m.checkDisk()
+			}
+		}
+	})
+	return m
+}
+
+// Close stops accepting recordings and waits for all jobs to finish. Call it once.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	close(m.done)
+	for _, j := range m.jobs {
+		m.stop(j, "shutdown")
+	}
+	m.mu.Unlock()
+	m.wg.Wait()
+}
+
+// validURL accepts HTTP and HTTPS sources without credentials or inline Streamlink options.
+func validURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return len(raw) <= 8192 && err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil &&
+		strings.IndexFunc(raw, unicode.IsSpace) < 0 && strings.IndexFunc(raw, unicode.IsControl) < 0 && !strings.Contains(raw, "\\")
+}
+
+// validTime checks that the specified minutes fit a positive timer interval.
+// A nil duration leaves the recording unlimited.
+func validTime(minutes *int) bool {
+	return minutes == nil || *minutes > 0 && int64(*minutes) <= int64((1<<63-1)/time.Minute)
+}
+
+// checkDisk checks the reserve only while there are active recordings.
+func (m *Manager) checkDisk() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.jobs) > 0 {
+		m.space()
+	}
+}
+
+// space returns available bytes and stops all jobs if the reserve cannot be guaranteed.
+// The caller must hold m.mu.
+func (m *Manager) space() (uint64, error) {
+	free, err := m.free()
+	if err != nil || free < m.min {
+		for _, j := range m.jobs {
+			m.stop(j, "disk")
+		}
+	}
+	return free, err
+}
+
+// Start reserves the destination and starts recording asynchronously.
+// Returns ErrSpace when the disk reserve is unavailable and fs.ErrExist for a name conflict.
+func (m *Manager) Start(req Request) (Recording, error) {
+	if !validURL(req.URL) || !storage.ValidName(req.Name) || !validTime(req.Minutes) {
+		return Recording{}, fs.ErrInvalid
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	select {
+	case <-m.done:
+		return Recording{}, ErrStopped
+	default:
+	}
+	if free, err := m.space(); err != nil || free < m.min {
+		return Recording{}, ErrSpace
+	}
+	file, err := m.store.Create(req.Name)
+	if err != nil {
+		return Recording{}, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return Recording{}, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j := &job{
+		Recording: Recording{
+			ID: rand.Text(), Name: req.Name, URL: req.URL,
+			Started: time.Now().UTC(), State: "starting",
+		},
+		file: file, info: info, cancel: cancel,
+	}
+	m.jobs[j.ID] = j
+	m.schedule(j, req.Minutes)
+	slog.Info("recording started", "id", j.ID)
+	// Keep the job visible until the media tools release the destination.
+	m.wg.Go(func() {
+		err := m.run(ctx, j.URL, file, &j.logs)
+		m.finish(j, err)
+	})
+	return j.Recording, nil
+}
+
+// finish closes the destination, removes empty files and publishes the completion event.
+func (m *Manager) finish(j *job, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j.cancel()
+	if j.timer != nil {
+		j.timer.Stop()
+	}
+	info, statErr := j.file.Stat()
+	closeErr := j.file.Close()
+	if statErr == nil && info.Size() == 0 {
+		_ = m.store.Remove(j.Name, j.info)
+	}
+	if j.reason == "" {
+		switch {
+		case errors.Is(err, errMux):
+			j.reason = "codec"
+		case err != nil || statErr != nil || closeErr != nil || info.Size() == 0:
+			j.reason = "error"
+		default:
+			j.reason = "ended"
+		}
+	}
+	slog.Info("recording finished", "id", j.ID, "reason", j.reason)
+	delete(m.jobs, j.ID)
+	m.events = append(m.events, Event{j.ID, j.Name, j.reason})
+	if len(m.events) > 20 {
+		m.events = m.events[1:]
+	}
+}
+
+// stop preserves the first stop reason and requests cancellation. The caller must hold m.mu.
+func (m *Manager) stop(j *job, reason string) {
+	if j.reason != "" {
+		return
+	}
+	j.reason = reason
+	j.State = "stopping"
+	if j.timer != nil {
+		j.timer.Stop()
+	}
+	j.cancel()
+}
+
+// Stop requests graceful termination of the recording.
+// Returns fs.ErrNotExist if the recording is no longer active.
+func (m *Manager) Stop(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.jobs[id]
+	if j == nil {
+		return fs.ErrNotExist
+	}
+	m.stop(j, "manual")
+	return nil
+}
+
+// schedule replaces the stop timer or clears it for a nil duration. The caller must hold m.mu.
+func (m *Manager) schedule(j *job, minutes *int) {
+	if j.timer != nil {
+		j.timer.Stop()
+		j.timer = nil
+	}
+	j.Deadline = nil
+	if minutes == nil {
+		return
+	}
+	d := time.Duration(*minutes) * time.Minute
+	deadline := time.Now().UTC().Add(d)
+	j.Deadline = &deadline
+	// Only the latest deadline may stop the job.
+	j.timer = time.AfterFunc(d, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		// A fired callback may still be waiting for the lock after a timer edit.
+		if m.jobs[j.ID] == j && j.Deadline == &deadline {
+			m.stop(j, "timer")
+		}
+	})
+}
+
+// Timer sets the remaining minutes from now or removes the limit when minutes is nil.
+func (m *Manager) Timer(id string, minutes *int) error {
+	if !validTime(minutes) {
+		return fs.ErrInvalid
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.jobs[id]
+	if j == nil {
+		return fs.ErrNotExist
+	}
+	if j.reason != "" {
+		return ErrActive
+	}
+	m.schedule(j, minutes)
+	return nil
+}
+
+// snapshot reads the current file size and reports recording once the first bytes arrive.
+func (j *job) snapshot() Recording {
+	r := j.Recording
+	if stat, err := j.file.Stat(); err == nil {
+		r.Size = stat.Size()
+	}
+	if r.State == "starting" && r.Size > 0 {
+		r.State = "recording"
+	}
+	return r
+}
+
+// Detail returns the source and recent log for an active recording.
+func (m *Manager) Detail(id string) (Recording, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.jobs[id]
+	if j == nil {
+		return Recording{}, fs.ErrNotExist
+	}
+	r := j.snapshot()
+	r.Log = j.logs.String()
+	return r, nil
+}
+
+// active checks file identity so aliases cannot bypass active recording protection.
+func (m *Manager) active(info fs.FileInfo) bool {
+	for _, j := range m.jobs {
+		if os.SameFile(info, j.info) {
+			return true
+		}
+	}
+	return false
+}
+
+// Status reports disk usage and separates active recordings from completed files.
+func (m *Manager) Status() (Status, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	free, err := m.space()
+	s := Status{
+		Now: time.Now().UTC(), MinFree: m.min, Free: free, DiskError: err != nil,
+		Active: []Recording{}, Events: append([]Event{}, m.events...),
+	}
+	for _, j := range m.jobs {
+		r := j.snapshot()
+		r.URL = ""
+		s.Active = append(s.Active, r)
+	}
+	// Match the newest-first order of the file list.
+	sort.Slice(s.Active, func(i, j int) bool { return s.Active[i].Started.After(s.Active[j].Started) })
+	s.Files, s.Used, err = m.store.List(m.active)
+	return s, err
+}
+
+// open opens an inactive recording while m.mu serializes file operations with job transitions.
+func (m *Manager) open(name string) (*os.File, fs.FileInfo, error) {
+	f, err := m.store.Read(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && m.active(info) {
+		err = ErrActive
+	}
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, info, nil
+}
+
+// Download opens a completed recording for reading. The caller must close the file.
+func (m *Manager) Download(name string) (*os.File, fs.FileInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.open(name)
+}
+
+// Delete removes a completed recording after verifying its identity.
+func (m *Manager) Delete(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f, info, err := m.open(name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return m.store.Remove(name, info)
+}

@@ -1,0 +1,9 @@
+.git
+.env*
+.idea
+.DS_Store
+playground
+/stroller
+*.test
+coverage.out
+compose.yaml

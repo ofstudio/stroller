@@ -69,6 +69,13 @@ func TestAPI(t *testing.T) {
 		t.Fatal("unexpected HEAD body")
 	}
 	call("GET", "/app.js", "", 200)
+	for _, icon := range []string{"/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.ico"} {
+		get := call("GET", icon, "", 200)
+		head := call("HEAD", icon, "", 200)
+		if !strings.HasPrefix(get.Header().Get("Content-Type"), "image/") || get.Body.Len() == 0 || head.Body.Len() != 0 {
+			t.Fatalf("invalid icon response for %s", icon)
+		}
+	}
 	call("GET", "/api/status", "", 401)
 	if events.Len() != 0 {
 		t.Fatalf("unexpected startup noise: %s", &events)

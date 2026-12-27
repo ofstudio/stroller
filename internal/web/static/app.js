@@ -227,13 +227,14 @@ function openRecording(id) {
   refresh();
 }
 
-// show opens a single panel in the shared sheet and focuses its first control.
+// show opens a single panel in the shared sheet and focuses the file title or the first form control.
 function show(panel, title) {
   for (const id of ['newForm','timerForm','actions','confirmPanel']) $(id).hidden = panel !== id;
   text('sheetTitle', title);
   sheet.querySelector('.error').textContent = '';
   if (!sheet.open) sheet.showModal();
-  $(panel).querySelector('input, a, button')?.focus();
+  if (panel === 'actions') $('sheetTitle').focus();
+  else $(panel).querySelector('input, button')?.focus();
 }
 
 // action wraps an asynchronous form action with duplicate submission and error handling.

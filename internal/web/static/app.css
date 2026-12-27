@@ -76,6 +76,13 @@ input,.field {display:flex;min-width:0;width:100%;border-radius:12px;padding:13p
 .subtle {color:var(--accent);margin-top:5px}
 dialog {max-width:100%;width:min(100%,460px);color:var(--ink);border:0;margin:auto auto 0;border-radius:24px 24px 0 0;max-height:92dvh;overflow:auto;padding:16px 21px calc(22px + env(safe-area-inset-bottom))}
 dialog::backdrop {background:#10182b66}
+#sheetTitle {outline:none;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:no-preference) {
+  dialog[open] {animation:sheet-in 200ms ease-out}
+  dialog[open]::backdrop {animation:fade-in 200ms ease-out}
+}
+@keyframes sheet-in {from{opacity:0;transform:translateY(var(--sheet-offset,28px))}}
+@keyframes fade-in {from{opacity:0}}
 dialog header {justify-content:space-between;gap:10px}
 dialog h2 {margin:0;font-size:21px}
 #dismiss {width:44px;flex:none;background:var(--bg);border-radius:50%;color:var(--muted);margin-right:-5px}
@@ -95,5 +102,5 @@ dialog p {margin-top:14px}
 #edit {margin-left:auto;color:var(--accent)}
 .square {width:13px;height:13px;background:currentColor;border-radius:3px}
 #log {font:12px/1.6 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface);padding:15px;border-radius:15px;min-height:128px;max-height:38vh;overflow:auto}
-@media(min-width:560px){dialog{margin:auto;border-radius:24px;padding:22px 26px 26px}}
+@media(min-width:560px){dialog{--sheet-offset:10px;margin:auto;border-radius:24px;padding:22px 26px 26px}}
 @media(max-width:370px){.status>svg{display:none}.status{gap:9px;font-size:13px}.row{gap:10px;padding:13px 12px}.row small{font-size:12px}.stats strong{font-size:16px}}

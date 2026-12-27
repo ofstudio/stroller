@@ -2,6 +2,8 @@ package web
 
 import (
 	"bytes"
+	"encoding/json"
+	"image/png"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -281,5 +283,52 @@ func TestInterruptedDownloadLog(t *testing.T) {
 	line := events.String()
 	if !strings.Contains(line, "broken pipe") || strings.Contains(line, ":8080") || strings.Contains(line, ":62722") {
 		t.Fatal(line)
+	}
+}
+
+// TestManifest checks public installation metadata and icon dimensions.
+func TestManifest(t *testing.T) {
+	h := Handler(nil, nil, true, "", slog.Default())
+	// Fetch public resources through the same HTTP stack as installed clients.
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 {
+			t.Fatalf("%s: %d", path, w.Code)
+		}
+		return w
+	}
+	// Installation must work before authentication, including all advertised PNG sizes.
+	manifest := get("/manifest.webmanifest")
+	if manifest.Header().Get("Content-Type") != "application/manifest+json" {
+		t.Fatal(manifest.Header())
+	}
+	var app map[string]json.RawMessage
+	if err := json.Unmarshal(manifest.Body.Bytes(), &app); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"name": "Stroller", "start_url": "/", "scope": "/", "display": "standalone", "theme_color": "#1565FA"} {
+		if string(app[key]) != `"`+want+`"` {
+			t.Fatalf("manifest %s = %s", key, app[key])
+		}
+	}
+	var icons []map[string]string
+	if err := json.Unmarshal(app["icons"], &icons); err != nil {
+		t.Fatal(err)
+	}
+	sizes := map[string]int{"192x192": 192, "512x512": 512, "512x512maskable": 512}
+	for _, icon := range icons {
+		key := icon["sizes"] + icon["purpose"]
+		want := sizes[key]
+		image := get(icon["src"])
+		config, err := png.DecodeConfig(image.Body)
+		if err != nil || config.Width != want || config.Height != want || icon["type"] != "image/png" || image.Header().Get("Content-Type") != icon["type"] {
+			t.Fatalf("invalid icon %v: %v", icon, err)
+		}
+		delete(sizes, key)
+	}
+	if len(sizes) != 0 {
+		t.Fatal("missing icons", sizes)
 	}
 }

@@ -58,6 +58,11 @@ func Handler(account *auth.Account, m *recorder.Manager, secure bool, siteName s
 	files, _ := fs.Sub(assets, "static")
 	mux := http.NewServeMux()
 	mux.Handle("/", http.FileServerFS(files))
+	// Serve the manifest consistently on hosts without a webmanifest MIME mapping.
+	mux.HandleFunc("GET /manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/manifest+json")
+		http.ServeFileFS(w, r, files, "manifest.webmanifest")
+	})
 	// Older Apple clients look for the precomposed icon at a separate path.
 	mux.HandleFunc("GET /apple-touch-icon-precomposed.png", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, files, "apple-touch-icon.png")

@@ -36,7 +36,7 @@ func TestRecord(t *testing.T) {
 	var out, events bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&events, nil))
 	var logs logBuffer
-	if err := record(ctx, source, &out, &logs, log); err != nil || out.String() != "sample media" || logs.String() != "connected" {
+	if err := (&sourceNetwork{}).record(ctx, source, &out, &logs, log); err != nil || out.String() != "sample media" || logs.String() != "connected" {
 		t.Fatal(err, out.String(), logs.String())
 	}
 	for _, want := range []string{"[streamlink] source started", "[ffmpeg] muxer started", "aac_filter=true", "first MP4 data written"} {
@@ -48,11 +48,11 @@ func TestRecord(t *testing.T) {
 		t.Fatal("source URL or process diagnostics leaked into server log")
 	}
 	installTool(t, dir, "ffmpeg", "exit 1")
-	if err := record(ctx, source, io.Discard, io.Discard, slog.Default()); !errors.Is(err, errMux) {
+	if err := (&sourceNetwork{}).record(ctx, source, io.Discard, io.Discard, slog.Default()); !errors.Is(err, errMux) {
 		t.Fatal(err)
 	}
 	installTool(t, dir, "streamlink", "exit 1")
-	if err := record(ctx, source, io.Discard, io.Discard, slog.Default()); err == nil || errors.Is(err, errMux) {
+	if err := (&sourceNetwork{}).record(ctx, source, io.Discard, io.Discard, slog.Default()); err == nil || errors.Is(err, errMux) {
 		t.Fatal(err)
 	}
 }

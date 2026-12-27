@@ -3,10 +3,13 @@
 package recorder
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +50,15 @@ func TestHLS(t *testing.T) {
 		// Leave the playlist open so the recorder waits for more segments.
 		fmt.Fprint(w, strings.ReplaceAll(string(playlist), "#EXT-X-ENDLIST", ""))
 	})
+	// A nested playlist must pass through the same address policy as the master.
+	blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("nested playlist reached a forbidden port")
+	}))
+	defer blocked.Close()
+	// Advertise a variant on a different, unapproved loopback port.
+	mux.HandleFunc("/master.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200000\n%s/private.m3u8\n", blocked.URL)
+	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	store, err := storage.Open(t.TempDir())
@@ -56,6 +68,8 @@ func TestHLS(t *testing.T) {
 	defer store.Close()
 	m := New(store, 0, slog.Default())
 	defer m.Close()
+	// Only the fixture's assigned port is reachable on loopback.
+	m.network.allow = netip.MustParseAddrPort(server.Listener.Addr().String())
 	// scenario pairs a test playlist with its expected termination reason.
 	type scenario struct {
 		name   string // Playlist stem and destination name
@@ -103,4 +117,15 @@ func TestHLS(t *testing.T) {
 			}
 		})
 	}
+
+	// The real Streamlink client must route variant requests through the proxy.
+	t.Run("nested playlist", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+		defer cancel()
+		var logs logBuffer
+		err := m.network.record(ctx, server.URL+"/master.m3u8", io.Discard, &logs, slog.Default())
+		if err == nil || ctx.Err() != nil || !strings.Contains(logs.String(), "403") {
+			t.Fatal(err, logs.String())
+		}
+	})
 }

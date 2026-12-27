@@ -23,7 +23,7 @@ exit 1`)
 	}
 	var events bytes.Buffer
 	j := job{reason: "error", log: slog.New(slog.NewTextHandler(&events, nil))}
-	err = record(t.Context(), source, io.Discard, &j.logs, j.log)
+	err = (&sourceNetwork{}).record(t.Context(), source, io.Discard, &j.logs, j.log)
 	if err == nil || !strings.Contains(j.logs.String(), "NameResolutionError") {
 		t.Fatal("missing source failure or UI diagnostics")
 	}

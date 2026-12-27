@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -88,6 +89,8 @@ type Manager struct {
 	done      chan struct{}   // Closed on shutdown to reject starts and stop monitoring
 	wg        sync.WaitGroup  // Tracks the disk monitor and all running jobs
 
+	network sourceNetwork // Outgoing destination policy for this manager
+
 	free func() (uint64, error)                                                  // Reads free space in bytes from the recording volume
 	run  func(context.Context, string, io.Writer, io.Writer, *slog.Logger) error // Writes MP4 data and diagnostics to separate destinations
 }
@@ -101,8 +104,8 @@ func New(store *storage.Store, minFree uint64, log *slog.Logger) *Manager {
 		jobs:  make(map[string]*job),
 		done:  make(chan struct{}),
 		free:  store.Free,
-		run:   record,
 	}
+	m.run = m.network.record
 	// Establish the initial reserve before the first dashboard request.
 	m.space()
 	// Enforce the reserve even when no browser is polling the dashboard.
@@ -134,10 +137,17 @@ func (m *Manager) Close() {
 }
 
 // validURL accepts HTTP and HTTPS sources without credentials or inline Streamlink options.
-func validURL(raw string) bool {
+func (n sourceNetwork) validURL(raw string) bool {
 	u, err := url.Parse(raw)
-	return len(raw) <= 8192 && err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil &&
-		strings.IndexFunc(raw, unicode.IsSpace) < 0 && strings.IndexFunc(raw, unicode.IsControl) < 0 && !strings.Contains(raw, "\\")
+	if len(raw) > 8192 || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		strings.IndexFunc(raw, unicode.IsSpace) >= 0 || strings.IndexFunc(raw, unicode.IsControl) >= 0 || strings.Contains(raw, "\\") {
+		return false
+	}
+	// Reject obvious internal addresses early. The proxy also checks each resolved IP.
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil {
+		return publicIP(ip) || (n.allow.IsValid() && u.Host == n.allow.String())
+	}
+	return !strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), "localhost")
 }
 
 // validTime checks that the specified minutes fit a positive timer interval.
@@ -192,7 +202,7 @@ func (m *Manager) space() (uint64, error) {
 // Start reserves the destination and starts recording asynchronously.
 // Returns ErrSpace when the disk reserve is unavailable and fs.ErrExist for a name conflict.
 func (m *Manager) Start(req Request) (Recording, error) {
-	if !validURL(req.URL) || !storage.ValidName(req.Name) || !validTime(req.Minutes) {
+	if !m.network.validURL(req.URL) || !storage.ValidName(req.Name) || !validTime(req.Minutes) {
 		return Recording{}, fs.ErrInvalid
 	}
 	m.mu.Lock()

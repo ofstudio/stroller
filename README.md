@@ -6,7 +6,7 @@
 
 A personal web app for recording live streams.
 
-Paste a stream URL, choose a filename and start recording. Set a timer or stop manually. Download the MP4 when you're done. Stroller saves the original audio and video.
+Paste a public HTTP or HTTPS stream URL, choose a filename and start recording. Set a timer or stop manually. Download the MP4 when you're done. Stroller saves the original audio and video.
 
 ## Environment variables
 

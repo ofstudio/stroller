@@ -52,7 +52,12 @@ func (g *processGroup) command(ctx context.Context, name string, args ...string)
 
 // record streams the best available quality into a fragmented MP4.
 // Cancellation stops the source first so FFmpeg can flush the last fragment.
-func record(ctx context.Context, url string, dst, logs io.Writer, log *slog.Logger) error {
+func (n *sourceNetwork) record(ctx context.Context, url string, dst, logs io.Writer, log *slog.Logger) error {
+	proxy, closeProxy, err := n.proxy()
+	if err != nil {
+		return fmt.Errorf("start source proxy: %w", err)
+	}
+	defer closeProxy()
 	group, err := newProcessGroup(logs, log)
 	if err != nil {
 		return fmt.Errorf("start watcher: %w", err)
@@ -60,7 +65,7 @@ func record(ctx context.Context, url string, dst, logs io.Writer, log *slog.Logg
 	defer group.watcher.Wait()
 	defer group.control.Close()
 
-	stream := group.command(ctx, "streamlink", "--no-config", "--no-plugin-cache", "--no-plugin-sideloading",
+	stream := group.command(ctx, "streamlink", "--http-proxy", proxy, "--no-config", "--no-plugin-cache", "--no-plugin-sideloading",
 		"--http-ignore-env", "--webbrowser", "no", "--stdout", "--retry-streams", "2", "--retry-max", "3",
 		"--retry-open", "3", "--stream-segment-attempts", "5", "--stream-segment-threads", "3",
 		"--stream-segment-timeout", "15", "--stream-timeout", "60", url, "best")
@@ -91,15 +96,15 @@ func record(ctx context.Context, url string, dst, logs io.Writer, log *slog.Logg
 
 	// Replay the probe bytes so no media is lost during codec detection.
 	head := make([]byte, 256<<10)
-	n, _ := io.ReadFull(input, head)
-	if n == 0 {
+	count, _ := io.ReadFull(input, head)
+	if count == 0 {
 		group.control.Close()
 		if waitErr := stream.Wait(); waitErr != nil {
 			return sourceFailure(fmt.Errorf("streamlink returned no data: %w", waitErr), &diagnostics)
 		}
 		return sourceFailure(errors.New("streamlink returned no data"), &diagnostics)
 	}
-	err = group.mux(input, head[:n], dst)
+	err = group.mux(input, head[:count], dst)
 	if err != nil {
 		group.control.Close()
 		_ = stream.Wait()

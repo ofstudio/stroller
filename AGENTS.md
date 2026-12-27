@@ -63,6 +63,8 @@ log.Info("[recorder] stop requested", "reason", reason)
 
 Work directly on `dev` without feature branches. Reserve `main` for production releases.
 
+Update `CHANGELOG.md` only when releasing `vX.Y.Z` on `main`. Use dated headings such as `## [0.0.1] - 2026-12-27` and omit the Unreleased section. Describe user-visible features, changes and fixes in concise English. Include technical details only when users need them. Skip internal refactoring, documentation and tooling changes.
+
 Use lowercase imperative subjects like `add recording timer`. Include behavior, issues, checks and relevant mobile screenshots in PRs.
 
 Obtain explicit approval before adding dependencies or configuration parameters, committing, tagging or pushing. Never run local Docker. Keep credentials, recordings and real deployment domains out of Git.

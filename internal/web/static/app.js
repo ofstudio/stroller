@@ -98,6 +98,7 @@ function signedOut(message = '') {
   $('fileList').replaceChildren();
   $('activeList').replaceChildren();
   $('newForm').reset();
+  clearRecent();
   $('timerForm').reset();
   $('confirm').onclick = $('delete').onclick = null;
   $('toast').hidden = true;
@@ -377,11 +378,104 @@ sheet.onclick = e => {
   if (e.target === sheet && e.clientY < sheet.getBoundingClientRect().top) sheet.close();
 };
 $('back').onclick = home;
-// Open the recording form with any unsent values intact.
-$('add').onclick = () => show('newForm', 'Новая запись');
 const form = $('newForm');
+const urlInput = $('streamURL'), recentList = $('recentList'), recentToggle = $('recentToggle');
+let recent = [], selected = -1;
+
+// displayRecent renders literal URLs and keeps the popup and accessibility state in sync.
+function displayRecent(urls = []) {
+  selected = -1;
+  urlInput.removeAttribute('aria-activedescendant');
+  recentList.hidden = !urls.length;
+  for (const control of [urlInput, recentToggle]) control.setAttribute('aria-expanded', String(!recentList.hidden));
+  // Each option fills only the URL, leaving the filename and timer untouched.
+  recentList.replaceChildren(...urls.map((url, i) => {
+    const option = document.createElement('div');
+    option.id = 'recent-' + i;
+    option.setAttribute('role', 'option');
+    option.textContent = url;
+    // Keep focus on the input during mouse selection.
+    option.onmousedown = e => e.preventDefault();
+    // A tap selects the full URL even if the visible text was shortened.
+    option.onclick = () => {
+      urlInput.value = url;
+      displayRecent();
+      urlInput.focus();
+    };
+    return option;
+  }));
+  recentList.scrollTop = 0;
+}
+
+// clearRecent discards the client copy without changing the editable URL.
+function clearRecent() {
+  recent = [];
+  recentToggle.hidden = true;
+  displayRecent();
+}
+
+// filterRecent matches any part of the URL without modifying the submitted value.
+function filterRecent() {
+  const query = urlInput.value.toLowerCase();
+  // Preserve the server's most-recent-first order.
+  displayRecent(recent.filter(url => url.toLowerCase().includes(query)));
+}
+
+// The arrow always offers the full list, even after a selection.
+recentToggle.onclick = () => {
+  urlInput.focus();
+  displayRecent(recentList.hidden ? recent : []);
+};
+urlInput.oninput = filterRecent;
+// Closing the popup with Escape must leave the parent dialog open.
+urlInput.onkeydown = e => {
+  if (e.isComposing) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (recentList.hidden) displayRecent(recent);
+    const items = recentList.children;
+    if (!items.length) return;
+    e.preventDefault();
+    items[selected]?.setAttribute('aria-selected', 'false');
+    selected = e.key === 'ArrowDown' ? (selected + 1) % items.length : (selected <= 0 ? items.length : selected) - 1;
+    const item = items[selected];
+    item.setAttribute('aria-selected', 'true');
+    urlInput.setAttribute('aria-activedescendant', item.id);
+    item.scrollIntoView({block: 'nearest'});
+  } else if (e.key === 'Enter' && selected >= 0) {
+    e.preventDefault();
+    recentList.children[selected].click();
+  } else if (e.key === 'Escape' && !recentList.hidden) {
+    e.preventDefault();
+    displayRecent();
+  } else if (e.key === 'Tab') displayRecent();
+};
+// dismissRecent closes suggestions on outside taps and focus changes from mobile keyboards or validation.
+function dismissRecent(e) {
+  if (!recentList.hidden && !$('urlCombo').contains(e.target)) displayRecent();
+}
+document.addEventListener('pointerdown', dismissRecent);
+document.addEventListener('focusin', dismissRecent);
+// A delayed close event must not clear a newly reopened form.
+sheet.onclose = () => { if (!sheet.open) clearRecent(); };
+
+// Fetch fresh history without blocking manual entry or overwriting an unsent draft.
+$('add').onclick = async () => {
+  clearRecent();
+  show('newForm', 'Новая запись');
+  const version = panelVersion;
+  try {
+    const urls = await request('/api/recent');
+    if (!sheet.open || version !== panelVersion) return;
+    recent = urls;
+    recentToggle.hidden = !recent.length;
+    if (urlInput.value && document.activeElement === urlInput) filterRecent();
+  } catch (e) {
+    // History is optional, but an expired session still requires sign-in.
+    if (e.status === 401 && sheet.open && version === panelVersion) signedOut();
+  }
+};
 // Keep form data available if the server rejects the name or URL.
-form.onsubmit = action(form.querySelector('button'), async () => {
+form.onsubmit = action(form.querySelector('.primary'), async () => {
   const data = Object.fromEntries(new FormData(form));
   data.name = data.name.trim();
   data.minutes = data.minutes ? Number(data.minutes) : null;

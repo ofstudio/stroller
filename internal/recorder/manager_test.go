@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -207,6 +208,7 @@ func TestConcurrentStartAndStop(t *testing.T) {
 	for range 10 {
 		// Compete for the same recording name.
 		wg.Go(func() {
+			_ = m.Recent()
 			r, err := m.Start(Request{"one", source, nil})
 			if err == nil {
 				winners <- r.ID
@@ -218,6 +220,9 @@ func TestConcurrentStartAndStop(t *testing.T) {
 	wg.Wait()
 	if len(winners) != 1 {
 		t.Fatalf("%d recordings", len(winners))
+	}
+	if !slices.Equal(m.Recent(), []string{source}) {
+		t.Fatal(m.Recent())
 	}
 	id := <-winners
 	for range 10 {
@@ -361,4 +366,35 @@ func TestFinalizationFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRecent checks acceptance order, deduplication and eviction even when the source fails.
+func TestRecent(t *testing.T) {
+	// Wait for each failed recording to release the same filename.
+	synctest.Test(t, func(t *testing.T) {
+		m, _ := newManager(t)
+		// Simulate failure before any media arrives.
+		m.run = func(context.Context, string, io.Writer, io.Writer, *slog.Logger) error { return io.ErrUnexpectedEOF }
+		if len(m.Recent()) != 0 {
+			t.Fatal("unexpected initial history")
+		}
+		for _, key := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "b", "B"} {
+			if _, err := m.Start(Request{"show", source + "?" + key, nil}); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		if _, err := m.Start(Request{"", source, nil}); err == nil {
+			t.Fatal("accepted invalid request")
+		}
+		want := []string{source + "?B", source + "?b", source + "?h", source + "?g", source + "?f", source + "?e", source + "?d"}
+		got := m.Recent()
+		if !slices.Equal(got, want) {
+			t.Fatal(got)
+		}
+		got[0] = "changed"
+		if !slices.Equal(m.Recent(), want) {
+			t.Fatal("shared history storage")
+		}
+	})
 }

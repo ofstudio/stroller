@@ -75,6 +75,10 @@ func Handler(account *auth.Account, m *recorder.Manager, secure bool, siteName s
 		s, err := m.Status()
 		reply(w, statusResponse{Status: s, SiteName: siteName}, err)
 	})
+	// Return private stream URLs only when the recording form requests them.
+	private.HandleFunc("GET /api/recent", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, m.Recent(), nil)
+	})
 	// Reserve the name before reporting a successful start.
 	private.HandleFunc("POST /api/recordings", func(w http.ResponseWriter, r *http.Request) {
 		var req recorder.Request

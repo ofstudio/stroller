@@ -83,6 +83,7 @@ func TestAPI(t *testing.T) {
 		t.Fatalf("unexpected startup noise: %s", &events)
 	}
 	call("HEAD", "/missing.ico?token=private-query", "", 404, "User-Agent", "private-agent", "X-Real-IP", "192.0.2.42")
+	call("GET", "/api/recent", "", 401)
 	call("HEAD", file, "", 401)
 	call("GET", file, "", 401)
 	call("DELETE", file, "", 401)
@@ -99,6 +100,10 @@ func TestAPI(t *testing.T) {
 	cookie = w.Result().Cookies()[0]
 	if !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 2592000 {
 		t.Fatal("session cookie flags")
+	}
+	recent := call("GET", "/api/recent", "", 200)
+	if strings.TrimSpace(recent.Body.String()) != "[]" || recent.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("expected empty private history")
 	}
 	before := events.Len()
 	w = call("GET", "/api/status", "", 200)

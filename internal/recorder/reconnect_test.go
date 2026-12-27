@@ -62,6 +62,10 @@ func TestReconnectParts(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.Close()
+		// A later user launch must stay ahead of the reconnecting source.
+		m.mu.Lock()
+		m.remember(source + "?new")
+		m.mu.Unlock()
 		if err := m.Delete("show"); err != nil {
 			t.Fatal(err)
 		}
@@ -80,6 +84,9 @@ func TestReconnectParts(t *testing.T) {
 		s, err := m.Status()
 		if err != nil || len(s.Files) != 2 || len(s.Events) != 0 || s.Used != 8 {
 			t.Fatal(s, err)
+		}
+		if recent := m.Recent(); len(recent) != 2 || recent[0] != source+"?new" {
+			t.Fatal(recent)
 		}
 		if err := m.Delete(d.Name); !errors.Is(err, ErrActive) {
 			t.Fatal(err)

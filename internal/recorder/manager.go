@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +21,8 @@ import (
 
 	"github.com/ofstudio/stroller/internal/storage"
 )
+
+const recentLimit = 7
 
 var (
 	ErrSpace   = errors.New("insufficient free space")
@@ -90,6 +93,7 @@ type Manager struct {
 	store     *storage.Store  // Recording directory owned by the application
 	min       uint64          // Minimum available disk space in bytes
 	jobs      map[string]*job // Active recordings by ID
+	recent    []string        // Unique accepted URLs, newest first, protected by mu
 	events    []Event         // Last 20 completion notifications
 	done      chan struct{}   // Closed on shutdown to reject starts and stop monitoring
 	wg        sync.WaitGroup  // Tracks the disk monitor and all running jobs
@@ -207,6 +211,26 @@ func (m *Manager) space() (uint64, error) {
 	return free, err
 }
 
+// Recent returns an independent snapshot of the last accepted stream URLs.
+func (m *Manager) Recent() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string{}, m.recent...)
+}
+
+// remember promotes a URL without changing signed query parameters. The caller holds m.mu.
+func (m *Manager) remember(url string) {
+	i := slices.Index(m.recent, url)
+	if i < 0 {
+		if len(m.recent) < recentLimit {
+			m.recent = append(m.recent, "")
+		}
+		i = len(m.recent) - 1
+	}
+	copy(m.recent[1:], m.recent[:i])
+	m.recent[0] = url
+}
+
 // Start reserves the destination and starts recording asynchronously.
 // Returns ErrSpace when the disk reserve is unavailable and fs.ErrExist for a name conflict.
 func (m *Manager) Start(req Request) (Recording, error) {
@@ -242,6 +266,7 @@ func (m *Manager) Start(req Request) (Recording, error) {
 	}
 	j.log = m.log.With("recording_id", j.ID)
 	m.jobs[j.ID] = j
+	m.remember(req.URL)
 	m.revision++
 	m.schedule(j, req.Minutes)
 	j.log.Info("[recorder] recording accepted", "file", j.Name+".mp4", "deadline", j.Deadline, "active", len(m.jobs))

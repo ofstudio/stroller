@@ -75,6 +75,17 @@ input,.field {display:flex;min-width:0;width:100%;border-radius:12px;padding:13p
 .field span {color:var(--muted)}
 .field:focus-within {outline:2px solid var(--accent)}
 .field input:focus {outline:none}
+#urlCombo {position:relative;padding:0 0 0 13px}
+#streamURL {height:48px;flex:1;padding-right:10px}
+#recentToggle {width:46px;color:var(--accent)}
+#recentToggle svg {width:18px;transform:rotate(90deg)}
+#recentToggle[aria-expanded=true] svg {transform:rotate(-90deg)}
+#recentList {position:absolute;inset:calc(100% + 5px) 0 auto;z-index:1;overflow:auto;max-height:min(176px,30dvh);overscroll-behavior:contain;
+  border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 6px 24px #0002}
+#recentList [role=option] {height:44px;line-height:44px;padding:0 12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
+#recentList [role=option]+[role=option] {border-top:1px solid var(--line)}
+#recentList [aria-selected=true] {background:var(--tint);color:var(--accent)}
+@media(hover:hover){#recentList [role=option]:hover {background:var(--tint)}}
 .primary,.destructive,.subtle {width:100%;padding:13px;border-radius:13px;margin-top:14px;font-weight:600}
 .primary {background:#1565fa;color:white;margin-top:24px}
 .destructive {color:var(--red);background:var(--rose)}

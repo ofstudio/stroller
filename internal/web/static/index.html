@@ -82,7 +82,13 @@
   <dialog id="sheet" aria-labelledby="sheetTitle">
     <header><h2 id="sheetTitle" tabindex="-1"></h2><button id="dismiss" aria-label="Закрыть"><svg><use href="#icon-close"/></svg></button></header>
     <form id="newForm" hidden>
-      <label>Ссылка на трансляцию<input type="url" name="url" required placeholder="https://" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label for="streamURL">Ссылка на трансляцию</label>
+      <div id="urlCombo" class="field">
+        <input id="streamURL" type="url" name="url" required placeholder="https://" autocomplete="off" autocapitalize="none" spellcheck="false"
+               role="combobox" aria-controls="recentList" aria-expanded="false" aria-autocomplete="list">
+        <button id="recentToggle" type="button" aria-label="Недавние трансляции" aria-controls="recentList" aria-expanded="false" hidden><svg><use href="#icon-arrow"/></svg></button>
+        <div id="recentList" role="listbox" aria-label="Недавние трансляции" hidden></div>
+      </div>
       <label>Имя файла<span class="field"><input name="name" required autocomplete="off" placeholder="Название записи"><span>.mp4</span></span></label>
       <label>Длительность<span class="field"><input name="minutes" type="number" min="1" step="1" inputmode="numeric" placeholder="Без ограничения"><span>мин</span></span></label>
       <button class="primary">Начать запись</button>

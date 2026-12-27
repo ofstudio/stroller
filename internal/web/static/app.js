@@ -7,12 +7,13 @@ const $ = id => document.getElementById(id);
 const text = (id, value) => { $(id).textContent = value; };
 const sheet = $('sheet');
 const reasons = {
+  reconnect_failed: 'Не удалось восстановить трансляцию за 5 минут',
   ended: 'Трансляция завершена', manual: 'Запись остановлена', timer: 'Таймер истёк',
   disk: 'Запись остановлена из-за нехватки места или ошибки диска',
   error: 'Ошибка записи. Проверьте ссылку и доступность трансляции',
   codec: 'Не удалось создать MP4. Проверьте кодек и формат потока'
 };
-const states = {starting: 'Подключение…', recording: 'Идёт запись', stopping: 'Остановка…'};
+const states = {reconnecting: 'Переподключение…', starting: 'Подключение…', recording: 'Идёт запись', stopping: 'Остановка…'};
 
 // size formats bytes as whole MB or tenths of a GB with a decimal comma.
 const size = n => n < 2 ** 30 ? Math.round(n / 2 ** 20) + ' МБ' : (n / 2 ** 30).toFixed(1).replace('.', ',') + ' ГБ';
@@ -140,7 +141,7 @@ function row(item, active) {
   button.querySelector('small').textContent = (active ? duration(now() - Date.parse(item.started)) : date(item.created)) + '  ·  ' + size(item.size);
   if (active) {
     const badge = document.createElement('span');
-    badge.className = 'live';
+    badge.className = item.state === 'reconnecting' ? 'live retry' : 'live';
     badge.append(document.createElement('i'), states[item.state]);
     button.querySelector('.copy').prepend(badge);
     // Open live details for the selected job.
@@ -184,7 +185,9 @@ function renderDetail(r) {
   current = r;
   text('recName', r.name);
   text('source', r.url);
-  text('state', states[r.state]);
+  $('liveState').classList.toggle('retry', r.state === 'reconnecting');
+  const left = r.reconnectDeadline ? Math.ceil((Date.parse(r.reconnectDeadline) - now()) / 1000) : 0;
+  text('state', states[r.state] + (left > 0 ? ' · ' + Math.floor(left / 60) + ' мин ' + pad(left % 60) + ' с' : ''));
   text('elapsed', duration(now() - Date.parse(r.started)));
   text('size', size(r.size));
   text('remaining', r.deadline ? 'Осталось ' + remainingTime(r.deadline) : 'Без ограничения');

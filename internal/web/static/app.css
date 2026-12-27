@@ -55,7 +55,8 @@ small {display:block;color:var(--muted);font-size:12px}
 #activeList .row {background:var(--surface);border-radius:18px;padding:17px 15px;border:1px solid color-mix(in srgb,var(--red) 24%,transparent)}
 #activeList .mp4 {background:var(--rose);color:var(--red)}
 .live {gap:7px;color:var(--red);font-size:12px;font-weight:600;margin-bottom:5px}
-.live i {width:8px;height:8px;border-radius:50%;background:var(--red);animation:pulse 1.8s infinite}
+.live.retry {color:#dc8000}
+.live i {width:8px;height:8px;border-radius:50%;background:currentColor;animation:pulse 1.8s infinite}
 @keyframes pulse {50%{box-shadow:0 0 0 4px var(--rose)}}
 @media(prefers-reduced-motion:reduce){.live i{animation:none}}
 #empty {text-align:center;padding:clamp(36px,12vh,112px) 0}

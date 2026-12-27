@@ -166,3 +166,25 @@ test('serialize timer requests and keep the new panel open', async () => {
     assert.ok(!get('timerFormbutton').disabled && !get('clearTimer').disabled);
   }
 });
+
+// A retry keeps the original timer and stop controls available while parts change.
+test('show the reconnect countdown until recording resumes', async () => {
+  const {get, context} = await page();
+  const start = Date.now() - 3600000;
+  context.part = {
+    id: 'ABC', name: 'show-retry-001', state: 'reconnecting', size: 0,
+    started: new Date(start).toISOString(),
+    reconnectDeadline: new Date(Date.now() + 150000).toISOString()
+  };
+  runInNewContext('renderDetail(part)', context);
+  assert.match(get('state').textContent, /Переподключение… · 2 мин \d+ с/);
+  assert.equal(get('recName').textContent, 'show-retry-001');
+  assert.equal(get('size').textContent, '0 МБ');
+  assert.equal(get('stop').disabled, false);
+  assert.equal(get('timer').disabled, false);
+  context.part = {...context.part, state: 'recording', size: 2097152, reconnectDeadline: undefined};
+  runInNewContext('renderDetail(part)', context);
+  assert.equal(get('state').textContent, 'Идёт запись');
+  assert.equal(get('size').textContent, '2 МБ');
+  assert.match(get('elapsed').textContent, /1 ч/);
+});

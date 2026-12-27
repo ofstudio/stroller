@@ -84,6 +84,9 @@ func (w *responseLog) outcome(r *http.Request) (slog.Level, string) {
 	case "DELETE /api/files/{name}":
 		return slog.LevelInfo, "[storage] recording deleted"
 	case "GET /api/files/{name}":
+		if r.Method == http.MethodHead {
+			return slog.LevelDebug, "[storage] file availability checked"
+		}
 		return slog.LevelInfo, "[storage] file request served"
 	case "/", "GET /api/status", "GET /api/recordings/{id}":
 		return slog.LevelDebug, "[http] request handled"

@@ -164,7 +164,8 @@ func (a api) download(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".mp4"}))
-	w.Header().Set("Content-Type", "video/mp4")
+	// Encourage Safari to download the attachment instead of offering a video preview.
+	w.Header().Set("Content-Type", "application/octet-stream")
 	// Avoid sendfile on restricted mounts where it can fail after headers are sent.
 	http.ServeContent(w, r, info.Name(), info.ModTime(), downloadReader{f})
 }

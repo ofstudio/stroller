@@ -74,9 +74,13 @@ function screen(id) {
   for (const page of ['home', 'auth', 'detail']) $(page).hidden = page !== id;
 }
 
+let session = 0, panelVersion = 0;
+
 // signedOut discards private recording details and invalidates outstanding refreshes.
 function signedOut() {
+  session++;
   sequence++;
+  $('download').removeAttribute('href');
   sheet.close();
   events = lastFiles = current = undefined;
   $('fileList').replaceChildren();
@@ -87,20 +91,22 @@ function signedOut() {
   screen('auth');
 }
 
-// request sends a bounded API request and returns to login when a session expires.
+// request bounds both headers and body. Callers handle 401 only for current responses.
 async function request(path, method = 'GET', body) {
-  let res;
+  const generation = session;
+  let res, data;
   try {
     res = await fetch(path, {method, signal: AbortSignal.timeout(15000),
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-  } catch {
-    throw new Error('Нет связи с сервером');
+      headers: body ? {'Content-Type': 'application/json'} : {}, body: JSON.stringify(body)});
+    if (method !== 'HEAD' && res.status !== 204) data = await res.json();
+  } catch (e) {
+    if (e.name === 'AbortError' || generation !== session) throw new DOMException('', 'AbortError');
+    if (e.name === 'TimeoutError') throw new Error('Сервер не ответил вовремя');
+    if (e.name !== 'SyntaxError') throw new Error('Нет связи с сервером');
+    if (res.ok) throw new Error('Некорректный ответ сервера');
   }
-  if (res.status === 204) return;
-  // Fall back to the generic error when a proxy returns a non-JSON response.
-  const data = await res.json().catch(() => null);
+  if (generation !== session) throw new DOMException('', 'AbortError');
   if (!res.ok) {
-    if (res.status === 401 && path !== '/api/login') signedOut();
     const error = new Error(data?.error || 'Ошибка сервера');
     error.status = res.status;
     throw error;
@@ -208,7 +214,8 @@ async function refresh() {
     current = undefined;
     renderHome(s);
   } catch (e) {
-    if (token !== sequence || e.status === 401) return;
+    if (token !== sequence || e.name === 'AbortError') return;
+    if (e.status === 401) return signedOut();
     if (e.status === 404 && id) return home();
     toast(e.message);
   } finally {
@@ -231,6 +238,7 @@ function openRecording(id) {
 
 // show opens a single panel in the shared sheet and focuses the file title or the first form control.
 function show(panel, title) {
+  panelVersion++;
   for (const id of ['newForm','timerForm','actions','confirmPanel']) $(id).hidden = panel !== id;
   text('sheetTitle', title);
   sheet.querySelector('.error').textContent = '';
@@ -250,6 +258,8 @@ function action(button, fn) {
     container.querySelector('.error').textContent = '';
     try { await fn(); }
     catch (e) {
+      if (e.name === 'AbortError') return;
+      if (e.status === 401 && container !== $('loginForm')) return signedOut();
       if (sheet.open || !$('auth').hidden) container.querySelector('.error').textContent = e.message;
       else toast(e.message);
     } finally { button.disabled = false; }
@@ -271,20 +281,35 @@ function confirmAction(title, question, label, fn) {
 }
 
 // actions offers download and confirmed deletion for one completed recording.
-function actions(file) {
-  $('download').href = filePath(file.name);
-  $('download').download = file.name + '.mp4';
+async function actions(file) {
+  const link = $('download');
+  const path = filePath(file.name);
+  link.removeAttribute('href');
+  link.setAttribute('aria-disabled', 'true');
   // Ask before permanently removing the selected recording.
   $('delete').onclick = () => confirmAction('Удалить запись?', '«' + file.name + '» будет удалена с диска без возможности восстановления.', 'Удалить',
     // Send the deletion only after confirmation.
     () => request(filePath(file.name), 'DELETE'));
   show('actions', file.name);
+  const version = panelVersion;
+  // Resolve access before the tap so Safari follows a normal link in the user gesture.
+  try {
+    await request(path, 'HEAD');
+    if (!sheet.open || version !== panelVersion) return;
+    link.href = path;
+    link.removeAttribute('aria-disabled');
+  } catch (e) {
+    if (!sheet.open || version !== panelVersion || e.name === 'AbortError') return;
+    if (e.status === 401) return signedOut();
+    sheet.querySelector('.error').textContent = e.status === 404 ? 'Запись не найдена' : e.message;
+  }
 }
 
 const login = $('loginForm');
 // Clear credentials only after successful sign-in.
 login.onsubmit = action(login.querySelector('button'), async () => {
   await request('/api/login', 'POST', Object.fromEntries(new FormData(login)));
+  session++;
   login.reset();
   await refresh();
 });
@@ -294,7 +319,16 @@ $('logout').onclick = action($('logout'), async () => {
   signedOut();
 });
 // Dismiss the sheet without blocking native downloads.
-$('dismiss').onclick = $('cancel').onclick = $('download').onclick = () => sheet.close();
+$('dismiss').onclick = $('cancel').onclick = () => sheet.close();
+// Leave the link intact until the browser has started the native navigation.
+$('download').onclick = () => {
+  if (!$('download').hasAttribute('href')) return;
+  const version = panelVersion;
+  // Avoid closing a different panel if the browser delays the callback.
+  setTimeout(() => {
+    if (version === panelVersion) sheet.close();
+  }, 0);
+};
 // Close on a backdrop tap above the mobile sheet.
 sheet.onclick = e => {
   if (e.target === sheet && e.clientY < sheet.getBoundingClientRect().top) sheet.close();

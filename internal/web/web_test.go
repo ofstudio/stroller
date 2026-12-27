@@ -5,6 +5,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -102,8 +103,27 @@ func TestAPI(t *testing.T) {
 	call("POST", "/api/recordings", `{"name":"../out","url":"https://example.invalid"}`, 400)
 	call("GET", "/api/files/..%2Fescape", "", 400)
 	call("DELETE", file, "", 403, "Origin", "https://cross.invalid")
+	// Check the attachment name and binary media type for all download responses.
+	checkAttachment := func(header http.Header, filename string) {
+		t.Helper()
+		disposition, params, err := mime.ParseMediaType(header.Get("Content-Disposition"))
+		if err != nil || disposition != "attachment" || params["filename"] != filename {
+			t.Fatalf("unexpected attachment for %q: %q", filename, header.Get("Content-Disposition"))
+		}
+		if header.Get("Content-Type") != "application/octet-stream" || header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("unexpected download type %q or sniffing policy %q", header.Get("Content-Type"), header.Get("X-Content-Type-Options"))
+		}
+	}
+	before = events.Len()
+	head := call("HEAD", file, "", 200)
+	checkAttachment(head.Header(), "Эфир.mp4")
+	if head.Body.Len() != 0 || head.Header().Get("Content-Length") != "9" || head.Header().Get("Accept-Ranges") != "bytes" || events.Len() != before {
+		t.Fatalf("unexpected file check: %v", head.Header())
+	}
+	call("HEAD", "/api/files/missing", "", 404)
 	w = call("GET", file, "", 206, "Range", "bytes=1-3")
-	if w.Body.String() != "eco" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") || w.Header().Get("Content-Type") != "video/mp4" {
+	checkAttachment(w.Header(), "Эфир.mp4")
+	if w.Header().Get("Content-Range") != "bytes 1-3/9" || w.Body.String() != "eco" {
 		t.Fatal(w.Header(), w.Body)
 	}
 	// Use a real socket. ResponseRecorder cannot exercise the sendfile path.
@@ -128,6 +148,7 @@ func TestAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
+	checkAttachment(res.Header, "large.mp4")
 	got, err := io.ReadAll(res.Body)
 	if err != nil || string(got) != payload {
 		t.Fatalf("downloaded %d of %d bytes: %v", len(got), len(payload), err)

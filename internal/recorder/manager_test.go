@@ -1,10 +1,12 @@
 package recorder
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,33 +19,34 @@ import (
 
 const source = "https://example.invalid/stream.m3u8"
 
-// newManager creates an isolated store with a controllable recording process.
-func newManager(t *testing.T) *Manager {
+// newManager creates an isolated store and captures server events for inspection after synctest.Wait.
+func newManager(t *testing.T) (*Manager, *bytes.Buffer) {
 	t.Helper()
 	store, err := storage.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	m := New(store, 100)
+	var events bytes.Buffer
+	m := New(store, 100, slog.New(slog.NewTextHandler(&events, nil)))
 	t.Cleanup(m.Close)
 	// Keep the destination open until the test requests a stop.
-	m.run = func(ctx context.Context, url string, file, logs io.Writer) error {
+	m.run = func(ctx context.Context, url string, file, logs io.Writer, log *slog.Logger) error {
 		_, _ = io.WriteString(logs, "fetching "+url)
 		_, _ = io.WriteString(file, "data")
 		<-ctx.Done()
-		return nil
+		return ctx.Err()
 	}
-	return m
+	return m, &events
 }
 
 // TestLifecycle checks name conflicts, file protection and changes to a running timer.
 func TestLifecycle(t *testing.T) {
 	// Advance the server clock without waiting for real minutes.
 	synctest.Test(t, func(t *testing.T) {
-		m := newManager(t)
+		m, events := newManager(t)
 		mins := 2
-		r, err := m.Start(Request{"Запись", source, &mins})
+		r, err := m.Start(Request{"Запись", source + "?token=private", &mins})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,6 +104,20 @@ func TestLifecycle(t *testing.T) {
 		if err = m.Stop(r.ID); err != fs.ErrNotExist {
 			t.Fatal(err)
 		}
+		// All job events share an ID even when cancellation ends the source with an error.
+		for line := range strings.Lines(events.String()) {
+			if strings.Contains(line, "[recorder]") && !strings.Contains(line, "recording_id="+r.ID) {
+				t.Fatal(line)
+			}
+		}
+		for _, want := range []string{"timer updated", "previous_deadline=", "timer cleared", "reason=timer", "size_bytes=4"} {
+			if !strings.Contains(events.String(), want) {
+				t.Fatalf("missing %q in %s", want, events)
+			}
+		}
+		if strings.Contains(events.String(), "level=ERROR") || strings.Contains(events.String(), source) || strings.Contains(events.String(), "private") {
+			t.Fatal("unexpected failure or source details in server log")
+		}
 	})
 }
 
@@ -108,7 +125,7 @@ func TestLifecycle(t *testing.T) {
 func TestDiskReserve(t *testing.T) {
 	// Drive the monitor through several disk conditions on a simulated clock.
 	synctest.Test(t, func(t *testing.T) {
-		m := newManager(t)
+		m, events := newManager(t)
 		var free atomic.Uint64
 		free.Store(100)
 		// Expose reserve changes to the monitor without touching the actual disk.
@@ -148,12 +165,18 @@ func TestDiskReserve(t *testing.T) {
 		if _, err = m.Start(req); err != ErrSpace {
 			t.Fatal(err)
 		}
+		// The monitor, dashboard and rejected start must share one alert per transition.
+		for _, want := range []string{"disk reserve breached", "disk reserve restored", "free space check failed"} {
+			if strings.Count(events.String(), want) != 1 {
+				t.Fatalf("expected one %q in %s", want, events)
+			}
+		}
 	})
 }
 
 // TestConcurrentStartAndStop races requests for one filename and checks that only one can start.
 func TestConcurrentStartAndStop(t *testing.T) {
-	m := newManager(t)
+	m, _ := newManager(t)
 	winners := make(chan string, 10)
 	var wg sync.WaitGroup
 	for range 10 {
@@ -183,7 +206,7 @@ func TestConcurrentStartAndStop(t *testing.T) {
 func TestInvalidRequestsAndFailedStart(t *testing.T) {
 	// Wait for the failed start to finish before checking the directory.
 	synctest.Test(t, func(t *testing.T) {
-		m := newManager(t)
+		m, events := newManager(t)
 		for _, url := range []string{"", "https:///x", "http://user:pass@host/", "http://x/ --output", "file:///tmp/x", "--help", "hls://file:///tmp/a"} {
 			if _, err := m.Start(Request{"a", url, nil}); err != fs.ErrInvalid {
 				t.Errorf("%s: %v", url, err)
@@ -194,7 +217,7 @@ func TestInvalidRequestsAndFailedStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Simulate a source failure before any bytes arrive.
-		m.run = func(context.Context, string, io.Writer, io.Writer) error { return io.ErrUnexpectedEOF }
+		m.run = func(context.Context, string, io.Writer, io.Writer, *slog.Logger) error { return io.ErrUnexpectedEOF }
 		if _, err := m.Start(Request{"a", source, nil}); err != nil {
 			t.Fatal(err)
 		}
@@ -205,6 +228,9 @@ func TestInvalidRequestsAndFailedStart(t *testing.T) {
 		}
 		if _, err = m.store.Read("a"); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal(err)
+		}
+		if strings.Count(events.String(), "level=ERROR") != 1 || !strings.Contains(events.String(), io.ErrUnexpectedEOF.Error()) {
+			t.Fatal(events)
 		}
 	})
 }

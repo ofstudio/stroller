@@ -69,6 +69,7 @@ type job struct {
 	file      *os.File           // Open destination owned by the manager
 	info      fs.FileInfo        // Original file identity for safe comparisons
 	cancel    context.CancelFunc // Stops the source and initiates MP4 finalization
+	log       *slog.Logger       // Server events correlated by recording ID
 	logs      logBuffer          // Bounded diagnostics from all media processes
 	timer     *time.Timer        // Stop timer, nil when the recording is unlimited
 	reason    string             // First stop reason, empty while running
@@ -77,21 +78,24 @@ type job struct {
 // Manager coordinates active recordings and monitors available disk space.
 // Safe for concurrent use.
 type Manager struct {
-	mu     sync.Mutex      // Protects job state, completion events and file transitions
-	store  *storage.Store  // Recording directory owned by the application
-	min    uint64          // Minimum available disk space in bytes
-	jobs   map[string]*job // Active recordings by ID
-	events []Event         // Last 20 completion notifications
-	done   chan struct{}   // Closed on shutdown to reject starts and stop monitoring
-	wg     sync.WaitGroup  // Tracks the disk monitor and all running jobs
+	log       *slog.Logger    // Server events shared by the monitor and recording jobs
+	diskState string          // Last reported disk condition under mu
+	mu        sync.Mutex      // Protects job state, completion events and file transitions
+	store     *storage.Store  // Recording directory owned by the application
+	min       uint64          // Minimum available disk space in bytes
+	jobs      map[string]*job // Active recordings by ID
+	events    []Event         // Last 20 completion notifications
+	done      chan struct{}   // Closed on shutdown to reject starts and stop monitoring
+	wg        sync.WaitGroup  // Tracks the disk monitor and all running jobs
 
-	free func() (uint64, error)                                    // Reads free space in bytes from the recording volume
-	run  func(context.Context, string, io.Writer, io.Writer) error // Writes MP4 data and diagnostics to separate destinations
+	free func() (uint64, error)                                                  // Reads free space in bytes from the recording volume
+	run  func(context.Context, string, io.Writer, io.Writer, *slog.Logger) error // Writes MP4 data and diagnostics to separate destinations
 }
 
 // New starts a disk monitor for the supplied store. The caller must call Close before closing the store.
-func New(store *storage.Store, minFree uint64) *Manager {
+func New(store *storage.Store, minFree uint64, log *slog.Logger) *Manager {
 	m := &Manager{
+		log:   log,
 		store: store,
 		min:   minFree,
 		jobs:  make(map[string]*job),
@@ -99,6 +103,8 @@ func New(store *storage.Store, minFree uint64) *Manager {
 		free:  store.Free,
 		run:   record,
 	}
+	// Establish the initial reserve before the first dashboard request.
+	m.space()
 	// Enforce the reserve even when no browser is polling the dashboard.
 	m.wg.Go(func() {
 		ticker := time.NewTicker(time.Second)
@@ -119,6 +125,7 @@ func New(store *storage.Store, minFree uint64) *Manager {
 func (m *Manager) Close() {
 	m.mu.Lock()
 	close(m.done)
+	m.log.Info("[recorder] shutting down", "active", len(m.jobs))
 	for _, j := range m.jobs {
 		m.stop(j, "shutdown")
 	}
@@ -149,10 +156,32 @@ func (m *Manager) checkDisk() {
 }
 
 // space returns available bytes and stops all jobs if the reserve cannot be guaranteed.
-// The caller must hold m.mu.
+// After initialization the caller must hold m.mu.
 func (m *Manager) space() (uint64, error) {
 	free, err := m.free()
-	if err != nil || free < m.min {
+	state := "available"
+	if err != nil {
+		state = "unknown"
+	} else if free < m.min {
+		state = "low"
+	}
+	// Polls and the one-second monitor share the same transition history.
+	if state != m.diskState {
+		switch state {
+		case "unknown":
+			m.log.Error("[storage] free space check failed", "error", err, "active", len(m.jobs))
+		case "low":
+			m.log.Warn("[storage] disk reserve breached", "free_bytes", free, "min_free_bytes", m.min, "active", len(m.jobs))
+		case "available":
+			msg := "[storage] disk space available"
+			if m.diskState != "" {
+				msg = "[storage] disk reserve restored"
+			}
+			m.log.Info(msg, "free_bytes", free, "min_free_bytes", m.min)
+		}
+		m.diskState = state
+	}
+	if state != "available" {
 		for _, j := range m.jobs {
 			m.stop(j, "disk")
 		}
@@ -193,12 +222,13 @@ func (m *Manager) Start(req Request) (Recording, error) {
 		},
 		file: file, info: info, cancel: cancel,
 	}
+	j.log = m.log.With("recording_id", j.ID)
 	m.jobs[j.ID] = j
 	m.schedule(j, req.Minutes)
-	slog.Info("recording started", "id", j.ID)
+	j.log.Info("[recorder] recording accepted", "file", j.Name+".mp4", "deadline", j.Deadline, "active", len(m.jobs))
 	// Keep the job visible until the media tools release the destination.
 	m.wg.Go(func() {
-		err := m.run(ctx, j.URL, file, &j.logs)
+		err := m.run(ctx, j.URL, file, &j.logs, j.log)
 		m.finish(j, err)
 	})
 	return j.Recording, nil
@@ -215,7 +245,11 @@ func (m *Manager) finish(j *job, err error) {
 	info, statErr := j.file.Stat()
 	closeErr := j.file.Close()
 	if statErr == nil && info.Size() == 0 {
-		_ = m.store.Remove(j.Name, j.info)
+		if removeErr := m.store.Remove(j.Name, j.info); removeErr != nil {
+			j.log.Error("[storage] failed to remove empty file", "error", removeErr)
+		} else {
+			j.log.Info("[storage] removed empty file")
+		}
 	}
 	if j.reason == "" {
 		switch {
@@ -227,12 +261,41 @@ func (m *Manager) finish(j *job, err error) {
 			j.reason = "ended"
 		}
 	}
-	slog.Info("recording finished", "id", j.ID, "reason", j.reason)
 	delete(m.jobs, j.ID)
+	j.logFinish(len(m.jobs), info, err, statErr, closeErr)
 	m.events = append(m.events, Event{j.ID, j.Name, j.reason})
 	if len(m.events) > 20 {
 		m.events = m.events[1:]
 	}
+}
+
+// logFinish reports the final size and any failures in a single event.
+// A requested stop normally terminates Streamlink with a signal.
+func (j *job) logFinish(active int, info fs.FileInfo, err, statErr, closeErr error) {
+	level := slog.LevelInfo
+	fields := []slog.Attr{
+		slog.String("reason", j.reason),
+		slog.Duration("duration", time.Since(j.Started)),
+		slog.Int("active", active),
+	}
+	if statErr == nil {
+		fields = append(fields, slog.Int64("size_bytes", info.Size()))
+	}
+	if j.reason == "error" || j.reason == "codec" {
+		level = slog.LevelError
+		if err != nil {
+			fields = append(fields, slog.Any("error", err))
+		}
+	}
+	if statErr != nil {
+		level = slog.LevelError
+		fields = append(fields, slog.Any("stat_error", statErr))
+	}
+	if closeErr != nil {
+		level = slog.LevelError
+		fields = append(fields, slog.Any("close_error", closeErr))
+	}
+	j.log.LogAttrs(context.Background(), level, "[recorder] recording finished", fields...)
 }
 
 // stop preserves the first stop reason and requests cancellation. The caller must hold m.mu.
@@ -240,6 +303,7 @@ func (m *Manager) stop(j *job, reason string) {
 	if j.reason != "" {
 		return
 	}
+	j.log.Info("[recorder] stop requested", "reason", reason)
 	j.reason = reason
 	j.State = "stopping"
 	if j.timer != nil {
@@ -299,7 +363,13 @@ func (m *Manager) Timer(id string, minutes *int) error {
 	if j.reason != "" {
 		return ErrActive
 	}
+	previous := j.Deadline
 	m.schedule(j, minutes)
+	if minutes == nil {
+		j.log.Info("[recorder] timer cleared", "previous_deadline", previous)
+	} else {
+		j.log.Info("[recorder] timer updated", "previous_deadline", previous, "deadline", j.Deadline, "minutes", *minutes)
+	}
 	return nil
 }
 

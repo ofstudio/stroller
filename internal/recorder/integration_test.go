@@ -4,6 +4,7 @@ package recorder
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,7 +54,7 @@ func TestHLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	m := New(store, 0)
+	m := New(store, 0, slog.Default())
 	defer m.Close()
 	// scenario pairs a test playlist with its expected termination reason.
 	type scenario struct {

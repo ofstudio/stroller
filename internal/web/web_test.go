@@ -2,6 +2,7 @@ package web
 
 import (
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,7 +33,7 @@ func TestAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager := recorder.New(store, 0)
+	manager := recorder.New(store, 0, slog.Default())
 	defer manager.Close()
 	h := Handler(account, manager, true)
 	var cookie *http.Cookie
@@ -134,7 +135,7 @@ func TestSessionCookies(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer store.Close()
-			manager := recorder.New(store, 0)
+			manager := recorder.New(store, 0, slog.Default())
 			defer manager.Close()
 			h := Handler(account, manager, secure)
 			var cookie *http.Cookie

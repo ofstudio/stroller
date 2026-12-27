@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,24 +33,33 @@ func TestRecord(t *testing.T) {
 	installTool(t, dir, "ffmpeg", `case "$*" in *aac_adtstoasc*) cat ;; *) exit 1 ;; esac`)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	var out bytes.Buffer
+	var out, events bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&events, nil))
 	var logs logBuffer
-	if err := record(ctx, source, &out, &logs); err != nil || out.String() != "sample media" || logs.String() != "connected" {
+	if err := record(ctx, source, &out, &logs, log); err != nil || out.String() != "sample media" || logs.String() != "connected" {
 		t.Fatal(err, out.String(), logs.String())
 	}
+	for _, want := range []string{"[streamlink] source started", "[ffmpeg] muxer started", "aac_filter=true", "first MP4 data written"} {
+		if strings.Count(events.String(), want) != 1 {
+			t.Fatalf("expected one %q in %s", want, &events)
+		}
+	}
+	if strings.Contains(events.String(), source) || strings.Contains(events.String(), "connected") {
+		t.Fatal("source URL or process diagnostics leaked into server log")
+	}
 	installTool(t, dir, "ffmpeg", "exit 1")
-	if err := record(ctx, source, io.Discard, io.Discard); !errors.Is(err, errMux) {
+	if err := record(ctx, source, io.Discard, io.Discard, slog.Default()); !errors.Is(err, errMux) {
 		t.Fatal(err)
 	}
 	installTool(t, dir, "streamlink", "exit 1")
-	if err := record(ctx, source, io.Discard, io.Discard); err == nil || errors.Is(err, errMux) {
+	if err := record(ctx, source, io.Discard, io.Discard, slog.Default()); err == nil || errors.Is(err, errMux) {
 		t.Fatal(err)
 	}
 }
 
 // TestWatcherEOF verifies that closing the server's control pipe kills the whole group.
 func TestWatcherEOF(t *testing.T) {
-	group, err := newProcessGroup(io.Discard)
+	group, err := newProcessGroup(io.Discard, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

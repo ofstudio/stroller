@@ -1,7 +1,9 @@
 package web
 
 import (
+	"bytes"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -35,7 +37,8 @@ func TestAPI(t *testing.T) {
 	}
 	manager := recorder.New(store, 0, slog.Default())
 	defer manager.Close()
-	h := Handler(account, manager, true)
+	var events bytes.Buffer
+	h := Handler(account, manager, true, slog.New(slog.NewTextHandler(&events, nil)))
 	var cookie *http.Cookie
 	// Reuse the current session and check the response status for every request.
 	call := func(method, path, body string, want int, headers ...string) *httptest.ResponseRecorder {
@@ -61,10 +64,13 @@ func TestAPI(t *testing.T) {
 	}
 	call("GET", "/app.js", "", 200)
 	call("GET", "/api/status", "", 401)
+	if events.Len() != 0 {
+		t.Fatalf("unexpected startup noise: %s", &events)
+	}
 	call("GET", file, "", 401)
 	call("DELETE", file, "", 401)
 	call("POST", "/api/login", login, 403, "Sec-Fetch-Site", "cross-site")
-	call("POST", "/api/login", `{}`, 401)
+	call("POST", "/api/login?token=private-query", `{"login":"private-user","password":"private-password"}`, 401)
 	call("POST", "/api/login", login+"{}", 400)
 	call("POST", "/api/login", `{"extra":1}`, 400)
 	w := call("POST", "/api/login", login, 204)
@@ -72,11 +78,15 @@ func TestAPI(t *testing.T) {
 	if !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.MaxAge != 2592000 {
 		t.Fatal("session cookie flags")
 	}
+	before := events.Len()
 	w = call("GET", "/api/status", "", 200)
+	if events.Len() != before {
+		t.Fatal("dashboard polling should only be logged at DEBUG")
+	}
 	if !strings.Contains(w.Body.String(), "Эфир") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal(w.Body)
 	}
-	call("GET", "/api/recordings/missing", "", 404)
+	call("GET", "/api/recordings/private-path", "", 404)
 	call("POST", "/api/recordings/missing/stop", "", 404)
 	call("PUT", "/api/recordings/missing/timer", `{}`, 400)
 	call("PUT", "/api/recordings/missing/timer", `{"minutes":null}`, 404)
@@ -119,6 +129,45 @@ func TestAPI(t *testing.T) {
 	call("GET", file, "", 404)
 	call("POST", "/api/logout", "", 204)
 	call("GET", "/api/status", "", 401)
+	// Wait for logging of the full download before reading the shared buffer.
+	server.Close()
+	for _, want := range []string{"[auth] login failed", "[auth] logged in", "[auth] logged out", "[storage] recording deleted",
+		"route=/api/recordings/{id}", "status=206 bytes=3", "status=200 bytes=900000", "file=Эфир.mp4"} {
+		if !strings.Contains(events.String(), want) {
+			t.Fatalf("missing %q in HTTP log", want)
+		}
+	}
+	for _, secret := range []string{"private-", "example.invalid", "cross.invalid", cookie.Value, testutil.PasswordHash} {
+		if strings.Contains(events.String(), secret) {
+			t.Fatal("sensitive request data leaked into HTTP log")
+		}
+	}
+}
+
+// TestRequestLog checks that even DEBUG events use safe fields and each request has one outcome.
+func TestRequestLog(t *testing.T) {
+	var events bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&events, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	mux := http.NewServeMux()
+	// The detail response contains data that must never appear in the server log.
+	mux.HandleFunc("GET /api/recordings/{id}", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, recorder.Recording{ID: "abc", URL: "https://private.invalid", Log: "private diagnostic"}, nil)
+	})
+	// A filesystem failure should retain the cause without echoing its path.
+	mux.HandleFunc("GET /api/files/{name}", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, nil, &fs.PathError{Op: "open", Path: r.PathValue("name"), Err: fs.ErrPermission})
+	})
+	h := logRequest(log, mux)
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/recordings/abc?private", nil))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/files/private", nil))
+	if strings.Count(events.String(), "\n") != 2 || strings.Contains(events.String(), "private") {
+		t.Fatal("duplicate, missing or unsafe request log")
+	}
+	for _, want := range []string{"level=DEBUG", "recording_id=abc", "level=ERROR", "status=500", fs.ErrPermission.Error()} {
+		if !strings.Contains(events.String(), want) {
+			t.Fatalf("missing %q in %s", want, &events)
+		}
+	}
 }
 
 // TestSessionCookies checks the configured transport policy throughout a session.
@@ -137,7 +186,7 @@ func TestSessionCookies(t *testing.T) {
 			defer store.Close()
 			manager := recorder.New(store, 0, slog.Default())
 			defer manager.Close()
-			h := Handler(account, manager, secure)
+			h := Handler(account, manager, secure, slog.Default())
 			var cookie *http.Cookie
 			// Carry the issued token through login, renewal and logout.
 			check := func(method, path, body string, want, age int) {

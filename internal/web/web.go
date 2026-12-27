@@ -42,7 +42,7 @@ type downloadReader struct {
 }
 
 // Handler serves the embedded client and protects the recording API with session cookies.
-func Handler(account *auth.Account, m *recorder.Manager, secure bool) http.Handler {
+func Handler(account *auth.Account, m *recorder.Manager, secure bool, log *slog.Logger) http.Handler {
 	a := api{account, m, secure}
 	files, _ := fs.Sub(assets, "static")
 	mux := http.NewServeMux()
@@ -103,13 +103,13 @@ func Handler(account *auth.Account, m *recorder.Manager, secure bool) http.Handl
 	}))
 	handler := http.NewCrossOriginProtection().Handler(mux)
 	// Keep private data out of shared caches and restrict scripts to this origin.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return logRequest(log, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		handler.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // cookie sets session attributes consistently for login, renewal and logout.
@@ -167,6 +167,9 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 
 // reply maps domain errors to client messages without exposing internal error details.
 func reply(w http.ResponseWriter, data any, err error) {
+	if result, ok := w.(*responseLog); ok {
+		result.observe(data, err)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if err != nil {
 		code, msg := 500, "Ошибка сервера"
@@ -185,8 +188,6 @@ func reply(w http.ResponseWriter, data any, err error) {
 			code, msg = 507, "Недостаточно места или диск недоступен"
 		case errors.Is(err, recorder.ErrActive):
 			code, msg = 409, "Запись ещё не завершена"
-		default:
-			slog.Error("request failed", "error", err)
 		}
 		data = map[string]string{"error": msg}
 		w.WriteHeader(code)

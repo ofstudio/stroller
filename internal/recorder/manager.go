@@ -36,14 +36,15 @@ type Request struct {
 
 // Recording is a point-in-time view of an active recording.
 type Recording struct {
-	ID       string     `json:"id"`            // Unique ID for this recording attempt
-	Name     string     `json:"name"`          // Destination name without the .mp4 extension
-	URL      string     `json:"url,omitempty"` // Original source, omitted from the dashboard
-	Started  time.Time  `json:"started"`       // UTC time when the request was accepted
-	Deadline *time.Time `json:"deadline"`      // Scheduled stop in UTC, nil if unlimited
-	Size     int64      `json:"size"`          // Bytes written to the recording file
-	State    string     `json:"state"`         // Current phase (starting, recording or stopping)
-	Log      string     `json:"log,omitempty"` // Recent diagnostics for the detail view
+	ID                string     `json:"id"`                          // Stable ID across all parts
+	Name              string     `json:"name"`                        // Destination name without the .mp4 extension
+	URL               string     `json:"url,omitempty"`               // Original source, omitted from the dashboard
+	Started           time.Time  `json:"started"`                     // UTC time when the request was accepted
+	Deadline          *time.Time `json:"deadline"`                    // Scheduled stop in UTC, nil if unlimited
+	Size              int64      `json:"size"`                        // Bytes written to the recording file
+	State             string     `json:"state"`                       // Current phase including reconnecting
+	ReconnectDeadline *time.Time `json:"reconnectDeadline,omitempty"` // End of the current recovery window
+	Log               string     `json:"log,omitempty"`               // Recent diagnostics for the detail view
 }
 
 // Event tells connected clients why a recording stopped.
@@ -68,8 +69,10 @@ type Status struct {
 // job owns the file and cancellation state until all recording processes exit.
 type job struct {
 	Recording                     // Metadata shared with the client
-	file       *os.File           // Open destination owned by the manager
-	info       fs.FileInfo        // Original file identity for safe comparisons
+	base       string             // Original name without a retry suffix
+	part       int                // Current continuation number, zero for the original
+	file       *os.File           // Open destination, nil while reconnecting
+	info       fs.FileInfo        // Current part identity, nil while reconnecting
 	cancel     context.CancelFunc // Stops the source and initiates MP4 finalization
 	log        *slog.Logger       // Server events correlated by recording ID
 	logs       logBuffer          // Bounded diagnostics from all media processes
@@ -235,7 +238,7 @@ func (m *Manager) Start(req Request) (Recording, error) {
 			ID: rand.Text(), Name: req.Name, URL: req.URL,
 			Started: time.Now().UTC(), State: "starting",
 		},
-		file: file, info: info, cancel: cancel,
+		base: req.Name, file: file, info: info, cancel: cancel,
 	}
 	j.log = m.log.With("recording_id", j.ID)
 	m.jobs[j.ID] = j
@@ -244,7 +247,7 @@ func (m *Manager) Start(req Request) (Recording, error) {
 	j.log.Info("[recorder] recording accepted", "file", j.Name+".mp4", "deadline", j.Deadline, "active", len(m.jobs))
 	// Keep the job visible until the media tools release the destination.
 	m.wg.Go(func() {
-		err := m.run(ctx, j.URL, file, &j.logs, j.log)
+		err := m.capture(ctx, j)
 		m.finish(j, err)
 	})
 	return j.Recording, nil
@@ -258,9 +261,13 @@ func (m *Manager) finish(j *job, err error) {
 	if j.timer != nil {
 		j.timer.Stop()
 	}
-	info, statErr := j.file.Stat()
-	closeErr := j.file.Close()
-	if statErr == nil && info.Size() == 0 {
+	var info fs.FileInfo
+	var statErr, closeErr error
+	if j.file != nil {
+		info, statErr = j.file.Stat()
+		closeErr = j.file.Close()
+	}
+	if info != nil && info.Size() == 0 {
 		if removeErr := m.store.Remove(j.Name, j.info); removeErr != nil {
 			j.log.Error("[storage] failed to remove empty file", "error", removeErr)
 		} else {
@@ -268,19 +275,21 @@ func (m *Manager) finish(j *job, err error) {
 		}
 	}
 	// Ignore expected cancellation of the media processes, preserving independent finalization failures.
-	if j.stopReason != "" && err == context.Canceled {
+	if j.stopReason != "" && (err == context.Canceled || errors.Is(err, errReconnect)) {
 		err = nil
 	}
 	switch {
 	case statErr != nil || closeErr != nil || errors.Is(err, errWrite) || errors.Is(err, syscall.ENOSPC):
 		j.reason = "disk"
+	case errors.Is(err, errReconnect):
+		j.reason = "reconnect_failed"
 	case errors.Is(err, errMux):
 		j.reason = "codec"
 	case err != nil:
 		j.reason = "error"
 	case j.stopReason != "":
 		j.reason = j.stopReason
-	case info.Size() == 0:
+	case info == nil || info.Size() == 0:
 		j.reason = "error"
 	default:
 		j.reason = "ended"
@@ -288,7 +297,7 @@ func (m *Manager) finish(j *job, err error) {
 	m.revision++
 	delete(m.jobs, j.ID)
 	j.logFinish(len(m.jobs), info, err, statErr, closeErr)
-	m.events = append(m.events, Event{j.ID, j.Name, j.reason})
+	m.events = append(m.events, Event{j.ID, j.base, j.reason})
 	if len(m.events) > 20 {
 		m.events = m.events[1:]
 	}
@@ -306,7 +315,7 @@ func (j *job) logFinish(active int, info fs.FileInfo, err, statErr, closeErr err
 	if j.stopReason != "" {
 		fields = append(fields, slog.String("stop_reason", j.stopReason))
 	}
-	if statErr == nil {
+	if info != nil {
 		fields = append(fields, slog.Int64("size_bytes", info.Size()))
 	}
 	if err != nil || j.reason == "error" || j.reason == "codec" {
@@ -338,6 +347,7 @@ func (m *Manager) stop(j *job, reason string) {
 	j.log.Info("[recorder] stop requested", "reason", reason)
 	j.stopReason = reason
 	j.State = "stopping"
+	j.ReconnectDeadline = nil
 	if j.timer != nil {
 		j.timer.Stop()
 	}
@@ -408,6 +418,9 @@ func (m *Manager) Timer(id string, minutes *int) error {
 // snapshot reads the current file size and reports recording once the first bytes arrive.
 func (j *job) snapshot() Recording {
 	r := j.Recording
+	if j.file == nil {
+		return r
+	}
 	if stat, err := j.file.Stat(); err == nil {
 		r.Size = stat.Size()
 	}
@@ -433,7 +446,7 @@ func (m *Manager) Detail(id string) (Recording, error) {
 // active checks file identity so aliases cannot bypass active recording protection.
 func (m *Manager) active(info fs.FileInfo) bool {
 	for _, j := range m.jobs {
-		if os.SameFile(info, j.info) {
+		if j.info != nil && os.SameFile(info, j.info) {
 			return true
 		}
 	}
@@ -447,7 +460,9 @@ func (m *Manager) Status() (Status, error) {
 		revision := m.revision
 		active := make([]fs.FileInfo, 0, len(m.jobs))
 		for _, j := range m.jobs {
-			active = append(active, j.info)
+			if j.info != nil {
+				active = append(active, j.info)
+			}
 		}
 		m.mu.Unlock()
 

@@ -144,3 +144,41 @@ func TestSourceShutdown(t *testing.T) {
 		})
 	}
 }
+
+// TestStalledProbe simulates the watchdog interrupting a source after only three bytes.
+func TestStalledProbe(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	installTool(t, dir, "streamlink", `trap 'exit 130' INT
+printf abc
+echo ready >&2
+while :; do sleep 0.1; done`)
+	installTool(t, dir, "ffprobe", "exit 1")
+	installTool(t, dir, "ffmpeg", "exit 1")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	var logs logBuffer
+	var events bytes.Buffer
+	done := make(chan error, 1)
+	// Trigger the watchdog cause after the source has written its partial probe.
+	go func() {
+		done <- (&sourceNetwork{}).record(ctx, source, io.Discard, &logs, slog.New(slog.NewTextHandler(&events, nil)))
+	}()
+	deadline := time.Now().Add(4 * time.Second)
+	for !strings.Contains(logs.String(), "ready") {
+		if time.Now().After(deadline) {
+			t.Fatal("source did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel(errStalled)
+	select {
+	case err := <-done:
+		var failure *sourceError
+		if !errors.Is(err, errStalled) || !errors.As(err, &failure) || strings.Contains(events.String(), "[ffmpeg]") {
+			t.Fatal(err, events.String())
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("stalled probe did not stop")
+	}
+}

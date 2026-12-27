@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ import (
 	"github.com/ofstudio/stroller/internal/storage"
 )
 
-// TestHLS verifies the audio and video tracks after natural and manual stops.
+// TestHLS verifies the audio and video tracks after a restart and manual stop.
 func TestHLS(t *testing.T) {
 	dir := t.TempDir()
 	cmd := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=480x270:r=25",
@@ -52,6 +53,19 @@ func TestHLS(t *testing.T) {
 		// Leave the playlist open so the recorder waits for more segments.
 		fmt.Fprint(w, strings.ReplaceAll(string(playlist), "#EXT-X-ENDLIST", ""))
 	})
+	// End the first broadcast, go offline briefly, then resume as a live feed.
+	var requests atomic.Int32
+	mux.HandleFunc("/restart.m3u8", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		switch requests.Add(1) {
+		case 1:
+			_, _ = w.Write(playlist)
+		case 2:
+			http.Error(w, "offline", http.StatusServiceUnavailable)
+		default:
+			fmt.Fprint(w, strings.ReplaceAll(string(playlist), "#EXT-X-ENDLIST", ""))
+		}
+	})
 	// A nested playlist must pass through the same address policy as the master.
 	blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("nested playlist reached a forbidden port")
@@ -77,7 +91,7 @@ func TestHLS(t *testing.T) {
 		name   string // Playlist stem and destination name
 		reason string // Expected completion event
 	}
-	for _, tc := range []scenario{{"video", "ended"}, {"live", "manual"}} {
+	for _, tc := range []scenario{{"restart", "manual"}, {"live", "manual"}} {
 		// Wait for the file to close before inspecting the final tracks.
 		t.Run(tc.name, func(t *testing.T) {
 			r, err := m.Start(Request{Name: tc.name, URL: server.URL + "/" + tc.name + ".m3u8"})
@@ -85,7 +99,7 @@ func TestHLS(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer m.Stop(r.ID)
-			timeout := time.Now().Add(25 * time.Second)
+			timeout := time.Now().Add(50 * time.Second)
 			var log string
 			for {
 				d, err := m.Detail(r.ID)
@@ -96,7 +110,7 @@ func TestHLS(t *testing.T) {
 				if time.Now().After(timeout) {
 					t.Fatal("timeout", log)
 				}
-				if tc.reason == "manual" && d.Size > 0 && d.State != "stopping" {
+				if (tc.name == "live" || d.Name == "restart-retry-001") && d.Size > 0 && d.State != "stopping" {
 					if err := m.Stop(r.ID); err != nil {
 						t.Fatal(err)
 					}
@@ -107,15 +121,21 @@ func TestHLS(t *testing.T) {
 			if err != nil || len(s.Events) == 0 || s.Events[len(s.Events)-1].Reason != tc.reason {
 				t.Fatalf("%v %+v %s", err, s, log)
 			}
-			f, _, err := m.Download(tc.name)
-			if err != nil {
-				t.Fatal(err)
+			names := []string{tc.name}
+			if tc.name == "restart" {
+				names = append(names, "restart-retry-001")
 			}
-			defer f.Close()
-			probe := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", f.Name())
-			out, err := probe.CombinedOutput()
-			if err != nil || !strings.Contains(string(out), "aac") || !strings.Contains(string(out), "h264") {
-				t.Fatalf("invalid MP4: %v: %s", err, out)
+			for _, name := range names {
+				f, _, err := m.Download(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				probe := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", f.Name())
+				out, err := probe.CombinedOutput()
+				if err != nil || !strings.Contains(string(out), "aac") || !strings.Contains(string(out), "h264") {
+					t.Fatalf("invalid MP4: %v: %s", err, out)
+				}
 			}
 		})
 	}

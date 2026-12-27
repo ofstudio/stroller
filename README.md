@@ -1,4 +1,8 @@
+<img src="internal/web/static/stroller.svg" width="128px" height="128px">
+
 # Stroller
+
+
 
 A personal web app for recording live streams.
 
@@ -8,15 +12,16 @@ Paste a stream URL, choose a filename and start recording. Set a timer or stop m
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `RECORDINGS_DIR` | Yes | Directory for MP4 recordings |
-| `MIN_FREE_GB` | Yes | Minimum free disk space in GB |
+| `RECORDINGS_DIR` | Yes for local development | Directory for MP4 recordings |
 | `LOGIN` | Yes | Account username |
 | `PASSWORD_HASH` | Yes | Bcrypt password hash |
+| `MIN_FREE_GB` | No | Minimum free disk space in GB. Defaults to `0` (no limit). |
 | `SITE_NAME` | No | Name shown in the status bar |
-| `DOMAIN` | No | Production only. See `docker-compose-example.yaml` |
-| `INSECURE_COOKIE` | No | Allow session cookies over HTTP. Defaults to `false`. For local development.  |
-| `FRP_SERVER` |  No | FRP tunnel server address. For local development. |
-| `FRP_TOKEN` | No | FRP tunnel authentication token. For local development. |
+| `VERSION` | No | _Production only._ See `docker-compose-example.yaml` |
+| `DOMAIN` | No | _Production only._ See `docker-compose-example.yaml` |
+| `INSECURE_COOKIE` | No | _Local development only._ Allow session cookies over HTTP. Defaults to `false`. |
+| `FRP_SERVER` |  No | _Local development only._ FRP tunnel server address. |
+| `FRP_TOKEN` | No | _Local development only._ FRP tunnel authentication token. |
 
 ## Password
 

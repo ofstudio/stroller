@@ -64,6 +64,9 @@ func record(ctx context.Context, url string, dst, logs io.Writer, log *slog.Logg
 		"--http-ignore-env", "--webbrowser", "no", "--stdout", "--retry-streams", "2", "--retry-max", "3",
 		"--retry-open", "3", "--stream-segment-attempts", "5", "--stream-segment-threads", "3",
 		"--stream-segment-timeout", "15", "--stream-timeout", "60", url, "best")
+	// Keep source diagnostics separate from FFmpeg output for the final event.
+	var diagnostics logBuffer
+	stream.Stderr = io.MultiWriter(logs, &diagnostics)
 	input, err := stream.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("open streamlink pipe: %w", err)
@@ -92,9 +95,9 @@ func record(ctx context.Context, url string, dst, logs io.Writer, log *slog.Logg
 	if n == 0 {
 		group.control.Close()
 		if waitErr := stream.Wait(); waitErr != nil {
-			return fmt.Errorf("streamlink returned no data: %w", waitErr)
+			return sourceFailure(fmt.Errorf("streamlink returned no data: %w", waitErr), &diagnostics)
 		}
-		return errors.New("streamlink returned no data")
+		return sourceFailure(errors.New("streamlink returned no data"), &diagnostics)
 	}
 	err = group.mux(input, head[:n], dst)
 	if err != nil {
@@ -103,7 +106,7 @@ func record(ctx context.Context, url string, dst, logs io.Writer, log *slog.Logg
 		return err
 	}
 	if err := stream.Wait(); err != nil {
-		return fmt.Errorf("streamlink: %w", err)
+		return sourceFailure(fmt.Errorf("streamlink: %w", err), &diagnostics)
 	}
 	return nil
 }

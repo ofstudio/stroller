@@ -285,6 +285,10 @@ func (j *job) logFinish(active int, info fs.FileInfo, err, statErr, closeErr err
 		level = slog.LevelError
 		if err != nil {
 			fields = append(fields, slog.Any("error", err))
+			var failure *sourceError
+			if errors.As(err, &failure) {
+				fields = append(fields, failure.fields...)
+			}
 		}
 	}
 	if statErr != nil {

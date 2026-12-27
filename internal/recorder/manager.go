@@ -91,8 +91,10 @@ type Manager struct {
 	done      chan struct{}   // Closed on shutdown to reject starts and stop monitoring
 	wg        sync.WaitGroup  // Tracks the disk monitor and all running jobs
 
-	network sourceNetwork // Outgoing destination policy for this manager
+	revision uint64        // Protected by mu, changes on start, completion or deletion
+	network  sourceNetwork // Outgoing destination policy for this manager
 
+	list func(func(fs.FileInfo) bool) ([]storage.File, int64, error)             // Enumerates files outside mu
 	free func() (uint64, error)                                                  // Reads free space in bytes from the recording volume
 	run  func(context.Context, string, io.Writer, io.Writer, *slog.Logger) error // Writes MP4 data and diagnostics to separate destinations
 }
@@ -106,6 +108,7 @@ func New(store *storage.Store, minFree uint64, log *slog.Logger) *Manager {
 		jobs:  make(map[string]*job),
 		done:  make(chan struct{}),
 		free:  store.Free,
+		list:  store.List,
 	}
 	m.run = m.network.record
 	// Establish the initial reserve before the first dashboard request.
@@ -236,6 +239,7 @@ func (m *Manager) Start(req Request) (Recording, error) {
 	}
 	j.log = m.log.With("recording_id", j.ID)
 	m.jobs[j.ID] = j
+	m.revision++
 	m.schedule(j, req.Minutes)
 	j.log.Info("[recorder] recording accepted", "file", j.Name+".mp4", "deadline", j.Deadline, "active", len(m.jobs))
 	// Keep the job visible until the media tools release the destination.
@@ -281,6 +285,7 @@ func (m *Manager) finish(j *job, err error) {
 	default:
 		j.reason = "ended"
 	}
+	m.revision++
 	delete(m.jobs, j.ID)
 	j.logFinish(len(m.jobs), info, err, statErr, closeErr)
 	m.events = append(m.events, Event{j.ID, j.Name, j.reason})
@@ -437,22 +442,49 @@ func (m *Manager) active(info fs.FileInfo) bool {
 
 // Status reports disk usage and separates active recordings from completed files.
 func (m *Manager) Status() (Status, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	free, err := m.space()
-	s := Status{
-		Now: time.Now().UTC(), MinFree: m.min, Free: free, DiskError: err != nil,
-		Active: []Recording{}, Events: append([]Event{}, m.events...),
+	for {
+		m.mu.Lock()
+		revision := m.revision
+		active := make([]fs.FileInfo, 0, len(m.jobs))
+		for _, j := range m.jobs {
+			active = append(active, j.info)
+		}
+		m.mu.Unlock()
+
+		// Directory scans and sorting must not delay timers, Stop or disk checks.
+		files, used, err := m.list(func(info fs.FileInfo) bool {
+			for _, id := range active {
+				if os.SameFile(info, id) {
+					return true
+				}
+			}
+			return false
+		})
+		if err != nil {
+			return Status{}, err
+		}
+
+		m.mu.Lock()
+		if revision != m.revision {
+			// A file changed ownership while scanning. Retry with the new set.
+			m.mu.Unlock()
+			continue
+		}
+		free, diskErr := m.space()
+		s := Status{
+			Now: time.Now().UTC(), MinFree: m.min, Free: free, DiskError: diskErr != nil,
+			Active: []Recording{}, Events: append([]Event{}, m.events...), Files: files, Used: used,
+		}
+		for _, j := range m.jobs {
+			r := j.snapshot()
+			r.URL = ""
+			s.Active = append(s.Active, r)
+		}
+		m.mu.Unlock()
+		// Match the newest-first order of the file list.
+		sort.Slice(s.Active, func(i, j int) bool { return s.Active[i].Started.After(s.Active[j].Started) })
+		return s, nil
 	}
-	for _, j := range m.jobs {
-		r := j.snapshot()
-		r.URL = ""
-		s.Active = append(s.Active, r)
-	}
-	// Match the newest-first order of the file list.
-	sort.Slice(s.Active, func(i, j int) bool { return s.Active[i].Started.After(s.Active[j].Started) })
-	s.Files, s.Used, err = m.store.List(m.active)
-	return s, err
 }
 
 // open opens an inactive recording while m.mu serializes file operations with job transitions.
@@ -488,5 +520,9 @@ func (m *Manager) Delete(name string) error {
 		return err
 	}
 	defer f.Close()
-	return m.store.Remove(name, info)
+	if err := m.store.Remove(name, info); err != nil {
+		return err
+	}
+	m.revision++
+	return nil
 }

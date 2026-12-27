@@ -273,6 +273,58 @@ func TestLogLimits(t *testing.T) {
 	}
 }
 
+// TestStatusDuringStop verifies a blocked scan neither delays Stop nor publishes a stale file list.
+func TestStatusDuringStop(t *testing.T) {
+	m, _ := newManager(t)
+	r, err := m.Start(Request{"slow", source, nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanning, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	// Hold the first listing until the job has actually left the active set.
+	m.list = func(active func(fs.FileInfo) bool) ([]storage.File, int64, error) {
+		files, used, err := m.store.List(active)
+		// Retries should see the final file without blocking.
+		once.Do(func() { close(scanning); <-resume })
+		return files, used, err
+	}
+	result := make(chan Status, 1)
+	// Request the dashboard concurrently with a manual stop.
+	go func() {
+		status, err := m.Status()
+		if err != nil {
+			t.Error(err)
+		}
+		result <- status
+	}()
+	<-scanning
+	stopped := make(chan struct{})
+	// Wait for finalization as well as acceptance of the stop request.
+	go func() {
+		defer close(stopped)
+		if err := m.Stop(r.ID); err != nil {
+			t.Error(err)
+			return
+		}
+		for {
+			if _, err := m.Detail(r.ID); err != nil {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Error("directory scan blocked stop")
+	}
+	close(resume)
+	if s := <-result; len(s.Active) != 0 || len(s.Files) != 1 || len(s.Events) != 1 {
+		t.Fatal(s)
+	}
+}
+
 // TestFinalizationFailure preserves an independent failure after a requested stop.
 func TestFinalizationFailure(t *testing.T) {
 	for reason, failure := range map[string]error{"codec": errMux, "disk": syscall.ENOSPC, "error": io.ErrUnexpectedEOF} {

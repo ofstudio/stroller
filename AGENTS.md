@@ -46,6 +46,19 @@ func validTime(minutes *int) bool { /* ... */ }
 head := make([]byte, 256<<10)
 ```
 
+## Logging
+
+Use `log/slog`. Pass the application logger to services and attach stable fields with `With`. Start messages with a subsystem prefix and describe the action or outcome in concise English. Keep variable values in structured `snake_case` fields.
+
+- Follow a recording from acceptance through media processing to completion using `recording_id`. Include relevant counts, byte sizes, durations, deadlines and stop reasons.
+- Use INFO for lifecycle events and user actions, WARN for rejected actions, degraded operation and forced stops, ERROR for failures. Keep successful polls and static requests at DEBUG. Log disk state transitions once.
+- Log one HTTP outcome with method, route template, peer, status, bytes and duration. Log errors once where their operational context is known.
+- Never log credentials, cookies, tokens, request bodies, raw URLs, query strings, command lines or media stderr. Select safe attributes explicitly.
+
+```go
+log.Info("[recorder] stop requested", "reason", reason)
+```
+
 ## Changes and Review
 
 Work directly on `dev` without feature branches. Reserve `main` for production releases.

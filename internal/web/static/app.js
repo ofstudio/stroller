@@ -74,12 +74,19 @@ function screen(id) {
   for (const page of ['home', 'auth', 'detail']) $(page).hidden = page !== id;
 }
 
-let session = 0, panelVersion = 0;
+let session = 0, failures = 0, panelVersion = 0;
+
+// connected clears only the network warning, preserving action notifications.
+function connected() {
+  failures = 0;
+  $('connection').hidden = true;
+}
 
 // signedOut discards private recording details and invalidates outstanding refreshes.
 function signedOut() {
   session++;
   sequence++;
+  connected();
   $('download').removeAttribute('href');
   sheet.close();
   events = lastFiles = current = undefined;
@@ -187,7 +194,7 @@ function renderDetail(r) {
 let pending;
 
 // refresh applies only the latest status response and returns home when a recording ends.
-async function refresh() {
+async function refresh(background = false) {
   const token = ++sequence;
   pending = token;
   const id = detailID();
@@ -204,20 +211,29 @@ async function refresh() {
     // Fetch the log only while the selected job is still active.
     if (id && s.active.some(r => r.id === id)) {
       const r = await request(recPath(id));
-      if (token === sequence) renderDetail(r);
+      if (token !== sequence) return;
+      connected();
+      renderDetail(r);
       return;
     }
     if (id) {
       sheet.close();
       history.replaceState(null, '', '/');
     }
+    connected();
     current = undefined;
     renderHome(s);
   } catch (e) {
     if (token !== sequence || e.name === 'AbortError') return;
     if (e.status === 401) return signedOut();
     if (e.status === 404 && id) return home();
-    toast(e.message);
+    // Ignore a single missed poll during navigation or download handoff.
+    if (background && (!e.status || e.status >= 500)) {
+      if (++failures >= 2) {
+        text('connection', e.message);
+        $('connection').hidden = false;
+      }
+    } else toast(e.message);
   } finally {
     if (pending === token) pending = undefined;
   }
@@ -272,9 +288,9 @@ function confirmAction(title, question, label, fn) {
   text('confirm', label);
   // Keep the confirmation open if the operation fails.
   $('confirm').onclick = action($('confirm'), async () => {
+    const version = panelVersion;
     await fn();
-    sheet.close();
-    await refresh();
+    if (sheet.open && version === panelVersion) home();
   });
   show('confirmPanel', title);
   $('cancel').focus();
@@ -381,14 +397,17 @@ $('clearTimer').onclick = action($('clearTimer'), () => saveTimer(null));
 $('stop').onclick = () => {
   const r = current;
   confirmAction('Остановить запись?', '«' + r.name + '» сохранится на диске, если данные уже получены.', 'Остановить',
-    // Stop the confirmed job even if another poll updated the detail view.
-    () => request(recPath(r.id) + '/stop', 'POST'));
+    // Invalidate any in-flight status response before the job disappears.
+    () => {
+      sequence++;
+      return request(recPath(r.id) + '/stop', 'POST');
+    });
 };
 // Dismiss stale dialogs when navigating through browser history.
 window.onpopstate = () => { sheet.close(); refresh(); };
 
 // poll skips hidden tabs, inactive sessions and overlapping refresh requests.
-function poll() { if (!pending && !document.hidden && $('auth').hidden) refresh(); }
+function poll() { if (!pending && !$('confirm').disabled && !document.hidden && $('auth').hidden) refresh(true); }
 document.addEventListener('visibilitychange', poll);
 setInterval(poll, 5000);
 refresh();

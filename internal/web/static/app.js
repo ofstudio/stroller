@@ -112,7 +112,7 @@ async function request(path, method = 'GET', body) {
 function row(item, active) {
   const button = document.createElement('button');
   button.className = 'row';
-  button.innerHTML = '<span class="mp4">MP4</span><span class="copy"><strong></strong><small></small></span><svg><use href="#arrow"/></svg>';
+  button.innerHTML = '<span class="mp4">MP4</span><span class="copy"><strong></strong><small></small></span><svg><use href="#icon-arrow"/></svg>';
   button.querySelector('strong').textContent = item.name;
   button.querySelector('small').textContent = (active ? duration(now() - Date.parse(item.started)) : date(item.created)) + '  ·  ' + size(item.size);
   if (active) {
